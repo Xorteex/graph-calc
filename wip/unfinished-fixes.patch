@@ -1,0 +1,573 @@
+diff -ruN a/src/calc.hpp b/src/calc.hpp
+--- a/src/calc.hpp	2026-12-19 21:57:54.984614229 +0000
++++ b/src/calc.hpp	2026-12-19 21:57:55.119646958 +0000
+@@ -108,6 +108,7 @@
+     const ParamMap* params = nullptr;
+     int fieldLine = -1;                  // complex mode: the line drawn as field
+     std::vector<int> relLines;           // real mode: implicit relations to draw
++    bool probe = false;                  // testing: output the raw value (R,G) instead of a color
+ };
+ struct GenResult { std::string glsl, error; };
+ GenResult generate(const GenRequest& rq);
+diff -ruN a/src/codegen.cpp b/src/codegen.cpp
+--- a/src/codegen.cpp	2026-12-19 21:57:54.984626298 +0000
++++ b/src/codegen.cpp	2026-12-19 21:57:55.247646962 +0000
+@@ -58,7 +58,12 @@
+ vec2 c_ln(vec2 a) { return vec2(log(length(a)), atan(a.y, a.x)); }
+ vec2 c_log(vec2 a) { return c_ln(a) * 0.4342944819; }
+ vec2 c_logb(vec2 a, vec2 b) { return c_div(c_ln(a), c_ln(b)); }
+-vec2 c_sqrt(vec2 a) { float r = length(a); float t = atan(a.y, a.x) * 0.5; return sqrt(r) * vec2(cos(t), sin(t)); }
++vec2 c_sqrt(vec2 a) {
++    float s = sqrt(max((length(a) + abs(a.x)) * 0.5, 0.0));
++    if (s == 0.0) return vec2(0.0);
++    float t = a.y / (2.0 * s);
++    return a.x >= 0.0 ? vec2(s, t) : vec2(abs(t), a.y >= 0.0 ? s : -s);
++}
+ vec2 c_sin(vec2 a) { return vec2(sin(a.x) * cosh(a.y), cos(a.x) * sinh(a.y)); }
+ vec2 c_cos(vec2 a) { return vec2(cos(a.x) * cosh(a.y), -sin(a.x) * sinh(a.y)); }
+ vec2 c_tan(vec2 a) { return c_div(c_sin(a), c_cos(a)); }
+@@ -182,6 +187,24 @@
+     while (m > 0) { if ((m & 1) == 1) r *= b; b *= b; m >>= 1; }
+     return n < 0 ? 1.0 / r : r;
+ }
++float r_rootn(float a, int q) {  // q-th root of a >= 0, refined to the last bit
++    if (a <= 0.0) return 0.0;
++    if (q == 2) return sqrt(a);
++    float r = exp(log(a) / float(q));
++    for (int k = 0; k < 3; ++k) r -= (r_powi(r, q) - a) / (float(q) * r_powi(r, q - 1));
++    return r;
++}
++float r_rpow(float a, int p, int q) {  // a^(p/q), exact for perfect powers; real odd roots of negatives
++    if (a == 0.0) return p > 0 ? 0.0 : nanf();
++    if (a > 0.0) return r_powi(r_rootn(a, q), p);
++    if ((q & 1) == 1) return r_powi(-r_rootn(-a, q), p);
++    return nanf();
++}
++vec2 c_rpow(vec2 a, int p, int q) {
++    if (q == 2) return c_powi(c_sqrt(a), p);
++    if (a.y == 0.0 && a.x > 0.0) return vec2(r_powi(r_rootn(a.x, q), p), 0.0);
++    return c_pow(a, vec2(float(p) / float(q), 0.0));
++}
+ float r_pow(float a, float b) {
+     if (a == 0.0) return b > 0.0 ? 0.0 : (b == 0.0 ? 1.0 : nanf());
+     if (a > 0.0) return exp(b * log(a));
+@@ -362,6 +385,29 @@
+ }
+ )GLSL";
+ 
++bool constValue(const Node& n, bool cm, double& v) {  // value of an expression that has no variables
++    try {
++        Env env;
++        env.complexMode = cm;
++        cd r = eval(n, env);
++        if (r.imag() != 0 || !std::isfinite(r.real())) return false;
++        v = r.real();
++        return true;
++    } catch (...) {
++        return false;
++    }
++}
++bool asRational(double e, int& p, int& q) {  // e = p/q, q in 2..12
++    for (q = 2; q <= 12; ++q) {
++        double pf = std::floor(e * q + 0.5);
++        if (std::fabs(e * q - pf) <= 1e-12 * std::max(1.0, std::fabs(pf)) && std::fabs(pf) <= 64) {
++            p = static_cast<int>(pf);
++            return true;
++        }
++    }
++    return false;
++}
++
+ std::string san(const std::string& s) {
+     std::string r;
+     for (char c : s) r += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
+@@ -496,6 +542,18 @@
+                     need("powi");
+                     return op("powi") + "(" + ex(*n.a[0], sc) + ", " + std::to_string(e) + ")";
+                 }
++                double cv;
++                if (constValue(*n.a[1], rq.complexMode, cv)) {
++                    int p, q;
++                    if (cv == std::floor(cv) && std::fabs(cv) <= 64) {
++                        need("powi");
++                        return op("powi") + "(" + ex(*n.a[0], sc) + ", " + std::to_string(static_cast<int>(cv)) + ")";
++                    }
++                    if (asRational(cv, p, q)) {  // x^(1/2), x^(2/3), ... exact roots
++                        need("rpow", "fractional power");
++                        return op("rpow") + "(" + ex(*n.a[0], sc) + ", " + std::to_string(p) + ", " + std::to_string(q) + ")";
++                    }
++                }
+                 need("pow", "non-integer power");
+                 return op("pow") + "(" + ex(*n.a[0], sc) + ", " + ex(*n.a[1], sc) + ")";
+             }
+@@ -657,9 +715,11 @@
+             blocks << "    col = mix(col, cc.rgb, fill * 0.28 * cc.a);\n    col = mix(col, cc.rgb, line * cc.a);\n  }\n";
+             ++j;
+         }
++        std::string probeCode = (rq.probe && j > 0) ? "  outColor = vec4(rel_0(p.x, p.y), 0.0, 0.0, 1.0);\n  return;\n" : "";
+         o << fns.str() << "void main() {\n"
+           << "  float sc = u.viewf.z;\n"
+           << "  vec2 p = vec2(u.viewf.x + (gl_FragCoord.x - 0.5 * u.resv.x) * sc, u.viewf.y - (gl_FragCoord.y - 0.5 * u.resv.y) * sc);\n"
++          << probeCode
+           << "  vec3 col = vec3(1.0);\n  col = gridLayer(col, p, sc, vec3(0.0));\n"
+           << blocks.str() << "  outColor = vec4(col, 1.0);\n}\n";
+         return o.str();
+@@ -675,7 +735,8 @@
+             if (L.type == LT::FuncDef) e = mk(K::Call, {mk(K::Var, {}, "z")}, L.name);
+             std::string ex_ = ex(*e, sc);
+             fieldCode = "  " + zt + " w = " + ex_ + ";\n  vec2 v = " + op("tof") + "(w);\n";
+-            if (L.realField)
++            if (rq.probe) shadeCode = fieldCode + "  outColor = vec4(v, 0.0, 1.0);\n  return;\n";
++            else if (L.realField)
+                 shadeCode = fieldCode + "  col = shadeReal(v.x, int(u.S[0].x), int(u.S[0].y), u.S[0].z, u.S[0].w);\n";
+             else shadeCode = fieldCode + "  col = shadeComplex(v, int(u.S[0].x), u.S[0].w);\n";
+         }
+diff -ruN a/src/eval.cpp b/src/eval.cpp
+--- a/src/eval.cpp	2026-12-19 21:57:54.984641140 +0000
++++ b/src/eval.cpp	2026-12-19 21:57:55.375646967 +0000
+@@ -11,6 +11,41 @@
+ const double NAN_ = std::numeric_limits<double>::quiet_NaN();
+ const cd CNAN(NAN_, NAN_);
+ 
++cd ipowC(cd a, int n) {  // exact repeated multiplication
++    cd r = 1.0, b = a;
++    for (int m = n < 0 ? -n : n; m > 0; m >>= 1) {
++        if (m & 1) r *= b;
++        b *= b;
++    }
++    return n < 0 ? cd(1.0) / r : r;
++}
++double ipowD(double a, int n) {
++    double r = 1.0, b = a;
++    for (int m = n < 0 ? -n : n; m > 0; m >>= 1) {
++        if (m & 1) r *= b;
++        b *= b;
++    }
++    return n < 0 ? 1.0 / r : r;
++}
++double rootN(double a, int q) {  // a >= 0; correctly rounded for perfect powers
++    if (a <= 0) return 0.0;
++    if (q == 2) return std::sqrt(a);
++    if (q == 3) return std::cbrt(a);
++    double r = std::pow(a, 1.0 / q);
++    for (int k = 0; k < 2; ++k) r -= (ipowD(r, q) - a) / (q * ipowD(r, q - 1));
++    return r;
++}
++bool asRational(double e, int& p, int& q) {  // e = p/q with q in 2..12
++    for (q = 2; q <= 12; ++q) {
++        double pf = std::floor(e * q + 0.5);
++        if (std::fabs(e * q - pf) <= 1e-12 * std::max(1.0, std::fabs(pf)) && std::fabs(pf) <= 64) {
++            p = static_cast<int>(pf);
++            return true;
++        }
++    }
++    return false;
++}
++
+ cd powC(cd a, cd b, bool complexMode) {
+     if (a == cd(0)) {
+         if (b == cd(0)) return 1.0;
+@@ -18,15 +53,18 @@
+     }
+     if (b.imag() == 0) {
+         double e = b.real();
+-        if (e == std::floor(e) && std::fabs(e) <= 64) return std::pow(a, static_cast<int>(e));
+-        if (!complexMode && a.imag() == 0 && a.real() < 0) {  // real odd roots: (-8)^(1/3) = -2
+-            for (int q = 3; q <= 9; q += 2) {
+-                double p = e * q, pr = std::floor(p + 0.5);
+-                if (std::fabs(p - pr) < 1e-9) {
+-                    double r = std::exp(e * std::log(-a.real()));
+-                    return std::fmod(std::fabs(pr), 2.0) == 0 ? r : -r;
++        if (e == std::floor(e) && std::fabs(e) <= 64) return ipowC(a, static_cast<int>(e));
++        int p, q;
++        if (asRational(e, p, q)) {  // x^(1/2), x^(2/3), ... computed through exact roots
++            if (a.imag() == 0) {
++                double x = a.real();
++                if (x > 0) return ipowC(cd(rootN(x, q)), p);
++                if (!complexMode) {  // real mode: odd roots of negatives are real, even roots undefined
++                    if (q % 2 == 1) return ipowC(cd(-rootN(-x, q)), p);
++                    return CNAN;
+                 }
+             }
++            if (q == 2) return ipowC(std::sqrt(a), p);
+         }
+     }
+     return std::exp(b * std::log(a));
+diff -ruN a/src/main.cpp b/src/main.cpp
+--- a/src/main.cpp	2026-12-19 21:57:54.984677465 +0000
++++ b/src/main.cpp	2026-12-19 21:57:55.491646971 +0000
+@@ -101,6 +101,32 @@
+ #endif
+ }
+ 
++// Number as plain decimal text (LaTeX would read 1e-05 as 1 * e - 05).
++std::string fmtPlain(double v) {
++    if (v == 0) return "0";
++    char b[64];
++    std::snprintf(b, sizeof b, "%.6g", v);
++    if (std::strpbrk(b, "eE")) {
++        std::snprintf(b, sizeof b, "%.12f", v);
++        std::string s = b;
++        while (!s.empty() && s.back() == '0') s.pop_back();
++        if (!s.empty() && s.back() == '.') s.pop_back();
++        return s.empty() || s == "-" ? "0" : s;
++    }
++    return b;
++}
++// `text` with the value after its first top-level '=' replaced; the left side stays exactly as typed (a_{abc}, \theta, ...).
++std::string withValue(const std::string& text, double v) {
++    int depth = 0;
++    for (size_t i = 0; i < text.size(); ++i) {
++        char c = text[i];
++        if (c == '{') ++depth;
++        else if (c == '}') --depth;
++        else if (c == '=' && depth == 0) return text.substr(0, i + 1) + fmtPlain(v);
++    }
++    return text;
++}
++
+ struct UBO {
+     float viewf[4], resv[4], gv[4];
+     uint32_t cxb[4], cyb[4], scb[4];
+@@ -745,8 +771,8 @@
+                     float v = static_cast<float>(ps.v.real()), lo = static_cast<float>(ps.lo), hi = static_cast<float>(ps.hi);
+                     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 120 * ui);
+                     if (ImGui::SliderFloat("##sl", &v, lo, hi)) {
+-                        char b[64]; std::snprintf(b, sizeof b, "%s=%.6g", L->name.c_str(), static_cast<double>(v));
+-                        it.text = b; docDirty = true;
++                        it.text = withValue(it.text, static_cast<double>(v));
++                        docDirty = true;
+                     }
+                     ImGui::SameLine(); ImGui::SetNextItemWidth(48 * ui);
+                     float l2 = lo; if (ImGui::InputFloat("##lo", &l2, 0, 0, "%.4g")) ps.lo = l2;
+diff -ruN a/tests/gpu_probe_tests.cpp b/tests/gpu_probe_tests.cpp
+--- a/tests/gpu_probe_tests.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/gpu_probe_tests.cpp	2026-12-19 21:57:55.671646977 +0000
+@@ -0,0 +1,327 @@
++// Offscreen GPU tests: every expression is compiled by the real code generator, run on the GPU for a few
++// points (1x1 render target, raw value read back) and compared with the CPU evaluator.
++// Build: cmake --build build --target gpu_probe_tests      (needs a Vulkan driver; software drivers work)
++#include <vulkan/vulkan.h>
++#include <shaderc/shaderc.hpp>
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++
++#include "calc.hpp"
++
++using calc::cd;
++#define VK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { std::fprintf(stderr, "%s failed (%d)\n", #x, int(r_)); std::exit(2); } } while (0)
++
++struct UBO { float viewf[4], resv[4], gv[4]; uint32_t cxb[4], cyb[4], scb[4]; float P[64][4], C[16][4], S[16][4]; };
++struct Pt { double re, im, reLo = 0, imLo = 0; };
++
++class Probe {
++public:
++    bool f64 = false;
++    std::string name;
++    Probe() {
++        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
++        ai.apiVersion = VK_API_VERSION_1_0;
++        VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
++        ici.pApplicationInfo = &ai;
++        VK(vkCreateInstance(&ici, nullptr, &inst));
++        uint32_t n = 0;
++        vkEnumeratePhysicalDevices(inst, &n, nullptr);
++        std::vector<VkPhysicalDevice> devs(n);
++        vkEnumeratePhysicalDevices(inst, &n, devs.data());
++        for (auto d : devs) {
++            VkPhysicalDeviceFeatures f; vkGetPhysicalDeviceFeatures(d, &f);
++            uint32_t qn = 0; vkGetPhysicalDeviceQueueFamilyProperties(d, &qn, nullptr);
++            std::vector<VkQueueFamilyProperties> qf(qn); vkGetPhysicalDeviceQueueFamilyProperties(d, &qn, qf.data());
++            for (uint32_t i = 0; i < qn; ++i)
++                if ((qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (!phys || f.shaderFloat64)) { phys = d; qfam = i; f64 = f.shaderFloat64; }
++        }
++        VkPhysicalDeviceProperties pr; vkGetPhysicalDeviceProperties(phys, &pr); name = pr.deviceName;
++        float prio = 1;
++        VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
++        q.queueFamilyIndex = qfam; q.queueCount = 1; q.pQueuePriorities = &prio;
++        VkPhysicalDeviceFeatures feats{}; feats.shaderFloat64 = f64;
++        VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
++        dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &q; dci.pEnabledFeatures = &feats;
++        VK(vkCreateDevice(phys, &dci, nullptr, &dev));
++        vkGetDeviceQueue(dev, qfam, 0, &queue);
++
++        // 1x1 float render target + readback buffer
++        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
++        ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_R32G32B32A32_SFLOAT; ii.extent = {1, 1, 1};
++        ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_OPTIMAL;
++        ii.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT; ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++        VK(vkCreateImage(dev, &ii, nullptr, &img));
++        VkMemoryRequirements mr; vkGetImageMemoryRequirements(dev, img, &mr);
++        alloc(mr, 0, imgMem);
++        VK(vkBindImageMemory(dev, img, imgMem, 0));
++        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
++        vi.image = img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = ii.format; vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++        VK(vkCreateImageView(dev, &vi, nullptr, &view));
++
++        VkAttachmentDescription at{};
++        at.format = ii.format; at.samples = VK_SAMPLE_COUNT_1_BIT; at.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; at.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++        at.stencilLoadOp = at.stencilStoreOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; at.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++        at.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++        VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
++        VkSubpassDescription sp{}; sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS; sp.colorAttachmentCount = 1; sp.pColorAttachments = &ref;
++        VkSubpassDependency dep{};
++        dep.srcSubpass = 0; dep.dstSubpass = VK_SUBPASS_EXTERNAL; dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
++        dep.dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT; dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; dep.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++        VkRenderPassCreateInfo rci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
++        rci.attachmentCount = 1; rci.pAttachments = &at; rci.subpassCount = 1; rci.pSubpasses = &sp; rci.dependencyCount = 1; rci.pDependencies = &dep;
++        VK(vkCreateRenderPass(dev, &rci, nullptr, &rp));
++        VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
++        fci.renderPass = rp; fci.attachmentCount = 1; fci.pAttachments = &view; fci.width = fci.height = 1; fci.layers = 1;
++        VK(vkCreateFramebuffer(dev, &fci, nullptr, &fb));
++
++        buffer(sizeof(UBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, ubo, uboMem, &uboPtr);
++        buffer(16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, rbuf, rmem, &rptr);
++        VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
++        VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; li.bindingCount = 1; li.pBindings = &b;
++        VK(vkCreateDescriptorSetLayout(dev, &li, nullptr, &dsl));
++        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; pl.setLayoutCount = 1; pl.pSetLayouts = &dsl;
++        VK(vkCreatePipelineLayout(dev, &pl, nullptr, &layout));
++        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
++        VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; dp.maxSets = 1; dp.poolSizeCount = 1; dp.pPoolSizes = &ps;
++        VK(vkCreateDescriptorPool(dev, &dp, nullptr, &dpool));
++        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; da.descriptorPool = dpool; da.descriptorSetCount = 1; da.pSetLayouts = &dsl;
++        VK(vkAllocateDescriptorSets(dev, &da, &dset));
++        VkDescriptorBufferInfo dbi{ubo, 0, sizeof(UBO)};
++        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
++        w.dstSet = dset; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w.pBufferInfo = &dbi;
++        vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
++        VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}; cpi.queueFamilyIndex = qfam; cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
++        VK(vkCreateCommandPool(dev, &cpi, nullptr, &pool));
++        VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO}; cai.commandPool = pool; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount = 1;
++        VK(vkAllocateCommandBuffers(dev, &cai, &cmd));
++        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++        VK(vkCreateFence(dev, &fi, nullptr, &fence));
++        std::string err;
++        std::vector<uint32_t> v;
++        if (!compile(calc::vertexShaderSource(), shaderc_vertex_shader, v, err)) { std::fprintf(stderr, "vertex: %s\n", err.c_str()); std::exit(2); }
++        vert = module(v);
++    }
++
++    // `lines`: definitions followed by the expression to test (last line).
++    bool run(bool cm, calc::Tier tier, const std::vector<std::string>& lines, const std::vector<Pt>& pts, std::vector<cd>& out, std::string& err) {
++        calc::ParamMap pm;
++        calc::Analysis A = calc::analyze(lines, cm, pm, 1000);
++        int last = int(lines.size()) - 1;
++        const calc::LineInfo& L = A.lines[last];
++        if (L.type == calc::LT::Error) { err = "parse: " + L.error; return false; }
++        std::map<std::string, int> slots; int k = 0;
++        for (auto& kv : pm) slots[kv.first] = k++;
++        calc::GenRequest rq; rq.complexMode = cm; rq.tier = tier; rq.an = &A; rq.slots = &slots; rq.params = &pm; rq.probe = true;
++        if (cm) { if (L.type != calc::LT::Field) { err = "not a field"; return false; } rq.fieldLine = last; }
++        else { if (L.type != calc::LT::Implicit) { err = "not implicit"; return false; } rq.relLines = {last}; }
++        calc::GenResult g = calc::generate(rq);
++        if (!g.error.empty()) { err = "codegen: " + g.error; return false; }
++        std::vector<uint32_t> spv;
++        if (!compile(g.glsl, shaderc_fragment_shader, spv, err)) return false;
++        VkShaderModule frag = module(spv);
++        VkPipeline pipe = pipeline(frag);
++        vkDestroyShaderModule(dev, frag, nullptr);
++        out.clear();
++        for (const Pt& p : pts) {
++            UBO u; std::memset(&u, 0, sizeof u);
++            u.viewf[0] = float(p.re); u.viewf[1] = float(p.im); u.viewf[2] = 1e-3f;
++            u.resv[0] = u.resv[1] = 1; u.resv[2] = 5000; u.resv[3] = 100000;
++            auto bits = [](double d, uint32_t* o) { uint64_t b; std::memcpy(&b, &d, 8); o[0] = uint32_t(b); o[1] = uint32_t(b >> 32); };
++            bits(p.re, &u.cxb[0]); bits(p.reLo, &u.cxb[2]); bits(p.im, &u.cyb[0]); bits(p.imLo, &u.cyb[2]); bits(1e-3, u.scb);
++            for (auto& kv : slots) { u.P[kv.second / 2][(kv.second % 2) * 2] = float(pm[kv.first].v.real()); u.P[kv.second / 2][(kv.second % 2) * 2 + 1] = float(pm[kv.first].v.imag()); }
++            std::memcpy(uboPtr, &u, sizeof u);
++            VK(vkResetCommandBuffer(cmd, 0));
++            VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
++            VK(vkBeginCommandBuffer(cmd, &bi));
++            VkClearValue cv{}; VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
++            rb.renderPass = rp; rb.framebuffer = fb; rb.renderArea = {{0, 0}, {1, 1}}; rb.clearValueCount = 1; rb.pClearValues = &cv;
++            vkCmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
++            VkViewport vp{0, 0, 1, 1, 0, 1}; VkRect2D sc{{0, 0}, {1, 1}};
++            vkCmdSetViewport(cmd, 0, 1, &vp); vkCmdSetScissor(cmd, 0, 1, &sc);
++            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
++            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &dset, 0, nullptr);
++            vkCmdDraw(cmd, 3, 1, 0, 0);
++            vkCmdEndRenderPass(cmd);
++            VkBufferImageCopy rg{}; rg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; rg.imageExtent = {1, 1, 1};
++            vkCmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rbuf, 1, &rg);
++            VK(vkEndCommandBuffer(cmd));
++            VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &cmd;
++            VK(vkQueueSubmit(queue, 1, &si, fence));
++            VK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
++            VK(vkResetFences(dev, 1, &fence));
++            const float* f = static_cast<const float*>(rptr);
++            out.push_back(cd(f[0], f[1]));
++        }
++        vkDestroyPipeline(dev, pipe, nullptr);
++        return true;
++    }
++
++private:
++    VkInstance inst{}; VkPhysicalDevice phys{}; VkDevice dev{}; VkQueue queue{}; uint32_t qfam = 0;
++    VkImage img{}; VkDeviceMemory imgMem{}; VkImageView view{}; VkRenderPass rp{}; VkFramebuffer fb{};
++    VkBuffer ubo{}, rbuf{}; VkDeviceMemory uboMem{}, rmem{}; void *uboPtr{}, *rptr{};
++    VkDescriptorSetLayout dsl{}; VkPipelineLayout layout{}; VkDescriptorPool dpool{}; VkDescriptorSet dset{};
++    VkCommandPool pool{}; VkCommandBuffer cmd{}; VkFence fence{}; VkShaderModule vert{};
++
++    void alloc(const VkMemoryRequirements& mr, VkMemoryPropertyFlags want, VkDeviceMemory& mem) {
++        VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(phys, &mp);
++        for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
++            if ((mr.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) {
++                VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = mr.size; ai.memoryTypeIndex = i;
++                VK(vkAllocateMemory(dev, &ai, nullptr, &mem));
++                return;
++            }
++        std::fprintf(stderr, "no memory type\n"); std::exit(2);
++    }
++    void buffer(size_t size, VkBufferUsageFlags usage, VkBuffer& b, VkDeviceMemory& m, void** ptr) {
++        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = size; bi.usage = usage; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++        VK(vkCreateBuffer(dev, &bi, nullptr, &b));
++        VkMemoryRequirements mr; vkGetBufferMemoryRequirements(dev, b, &mr);
++        alloc(mr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, m);
++        VK(vkBindBufferMemory(dev, b, m, 0));
++        VK(vkMapMemory(dev, m, 0, VK_WHOLE_SIZE, 0, ptr));
++    }
++    bool compile(const std::string& src, shaderc_shader_kind kind, std::vector<uint32_t>& out, std::string& err) {
++        shaderc::Compiler c; shaderc::CompileOptions o;
++        o.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_0);
++        o.SetOptimizationLevel(shaderc_optimization_level_performance);
++        auto r = c.CompileGlslToSpv(src, kind, "probe", o);
++        if (r.GetCompilationStatus() != shaderc_compilation_status_success) { err = r.GetErrorMessage(); return false; }
++        out.assign(r.cbegin(), r.cend());
++        return true;
++    }
++    VkShaderModule module(const std::vector<uint32_t>& code) {
++        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; ci.codeSize = code.size() * 4; ci.pCode = code.data();
++        VkShaderModule m; VK(vkCreateShaderModule(dev, &ci, nullptr, &m)); return m;
++    }
++    VkPipeline pipeline(VkShaderModule frag) {
++        VkPipelineShaderStageCreateInfo st[2]{};
++        st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}; st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = vert; st[0].pName = "main";
++        st[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}; st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = frag; st[1].pName = "main";
++        VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
++        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO}; ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++        VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vp.viewportCount = vp.scissorCount = 1;
++        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO}; rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.lineWidth = 1;
++        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
++        VkPipelineColorBlendAttachmentState cba{}; cba.colorWriteMask = 0xF;
++        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO}; cb.attachmentCount = 1; cb.pAttachments = &cba;
++        VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
++        VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO}; ds.dynamicStateCount = 2; ds.pDynamicStates = dyn;
++        VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
++        ci.stageCount = 2; ci.pStages = st; ci.pVertexInputState = &vin; ci.pInputAssemblyState = &ia; ci.pViewportState = &vp; ci.pRasterizationState = &rs;
++        ci.pMultisampleState = &ms; ci.pColorBlendState = &cb; ci.pDynamicState = &ds; ci.layout = layout; ci.renderPass = rp;
++        VkPipeline p; VK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p)); return p;
++    }
++};
++
++// ---------------------------------------------------------------------------------------------------------
++static Probe* P;
++static int fails = 0, checks = 0;
++
++static cd cpuValue(bool cm, const std::vector<std::string>& lines, const Pt& p, std::string& err) {
++    calc::ParamMap pm;
++    calc::Analysis A = calc::analyze(lines, cm, pm, 1000);
++    const calc::LineInfo& L = A.lines.back();
++    calc::Env env; env.complexMode = cm; env.funcs = &A.funcs; env.maxTerms = 5000;
++    for (auto& kv : pm) env.set(kv.first, kv.second.v);
++    try {
++        if (cm) { env.set("z", cd(p.re, p.im)); env.set("x", p.re); env.set("y", p.im); return calc::eval(*L.expr, env); }
++        env.set("x", p.re); env.set("y", p.im);
++        return calc::eval(*L.lhs, env) - calc::eval(*L.rhs, env);
++    } catch (const std::exception& e) { err = e.what(); return cd(NAN, NAN); }
++}
++
++// tol = 0 demands bit-exact agreement; otherwise |gpu - cpu| <= tol * (1 + |cpu|).  NaN must match NaN.
++static void test(const char* latex, bool cm, calc::Tier tier, std::vector<Pt> pts, double tol, std::vector<std::string> defs = {}) {
++    std::vector<std::string> lines = defs;
++    lines.push_back(latex);
++    std::vector<cd> gpu; std::string err;
++    if (!P->run(cm, tier, lines, pts, gpu, err)) { std::printf("FAIL %-44s %s\n", latex, err.c_str()); ++fails; return; }
++    double worst = 0; int bad = 0; std::string detail;
++    for (size_t i = 0; i < pts.size(); ++i) {
++        std::string e2; cd c = cpuValue(cm, lines, pts[i], e2);
++        if (!cm && std::fabs(c.imag()) > 1e-9 * (1 + std::fabs(c.real()))) c = cd(NAN, 0);   // complex result in real mode = undefined
++        bool cnan = std::isnan(c.real()) || std::isnan(c.imag()), gnan = std::isnan(gpu[i].real()) || std::isnan(gpu[i].imag());
++        ++checks;
++        if (cnan || gnan) {
++            if (cnan != gnan) { ++bad; char b[160]; std::snprintf(b, sizeof b, "\n      at (%g,%g): cpu %s, gpu (%g,%g)", pts[i].re, pts[i].im, cnan ? "NaN" : "value", gpu[i].real(), gpu[i].imag()); detail += b; }
++            continue;
++        }
++        double err_ = std::abs(gpu[i] - c), lim = tol * (1 + std::abs(c));
++        bool ok = tol == 0 ? (gpu[i] == cd(float(c.real()), float(c.imag()))) : err_ <= lim;
++        worst = std::max(worst, err_ / (1 + std::abs(c)));
++        if (!ok) { ++bad; char b[200]; std::snprintf(b, sizeof b, "\n      at (%g,%g): cpu (%.9g,%.9g) gpu (%.9g,%.9g)", pts[i].re, pts[i].im, c.real(), c.imag(), gpu[i].real(), gpu[i].imag()); detail += b; }
++    }
++    if (bad) { std::printf("FAIL %-44s worst %.2e%s\n", latex, worst, detail.c_str()); ++fails; }
++}
++
++int main() {
++    Probe probe; P = &probe;
++    std::printf("GPU: %s (float64: %s)\n", probe.name.c_str(), probe.f64 ? "yes" : "no");
++    using calc::Tier;
++    const std::vector<Pt> zs = {{0.3, 0.4}, {-1.2, 0.7}, {2.5, -1.5}, {0.5, 0.5}, {-2.0, 0.1}, {1.1, 1.9}, {0.01, -0.6}, {-0.7, -1.3}};
++
++    // ---- exactness: roots and fractional powers must be exact for perfect powers ------------------------------
++    test("x^{1/2}=0", false, Tier::F32, {{4, 0}, {9, 0}, {2.25, 0}, {0, 0}, {16, 0}}, 0);
++    test("x^{1/3}=0", false, Tier::F32, {{27, 0}, {8, 0}, {-8, 0}, {-27, 0}, {1, 0}}, 0);
++    test("x^{2/3}=0", false, Tier::F32, {{8, 0}, {27, 0}, {-8, 0}}, 0);
++    test("x^{3/2}=0", false, Tier::F32, {{4, 0}, {9, 0}, {16, 0}}, 0);
++    test("x^{-1/2}=0", false, Tier::F32, {{4, 0}, {16, 0}, {0.25, 0}}, 0);
++    test("x^{0.5}=0", false, Tier::F32, {{4, 0}, {100, 0}}, 0);
++    test("x^{1/4}=0", false, Tier::F32, {{16, 0}, {81, 0}, {-16, 0}}, 0);
++    test("\\sqrt[3]{x}=0", false, Tier::F32, {{125, 0}, {-64, 0}}, 0);
++    test("z^{1/2}", true, Tier::F32, {{4, 0}, {-4, 0}, {9, 0}, {-9, 0}, {0, 2}, {0, -2}}, 0);
++    test("z^{1/3}", true, Tier::F32, {{8, 0}, {27, 0}, {1, 0}}, 0);
++    test("\\sqrt{z}", true, Tier::F32, {{4, 0}, {-4, 0}, {-9, 0}, {0, 0}}, 0);
++    // ---- complex functions vs CPU ---------------------------------------------------------------------------------
++    const char* cfun[] = {"z^2", "z^3-1", "e^z", "\\ln z", "\\sin z", "\\cos z", "\\tan z", "\\sinh z", "\\cosh z", "\\tanh z",
++        "\\arcsin z", "\\arccos z", "\\arctan z", "\\operatorname{asinh}(z)", "\\operatorname{acosh}(z)", "\\operatorname{atanh}(z)",
++        "\\sqrt{z}", "\\frac{1}{z}", "z^{5/2}", "z^{\\pi}", "z^{-3/4}", "|z|", "\\operatorname{arg}(z)", "\\operatorname{Re}(z)+\\operatorname{Im}(z)",
++        "\\overline{z}", "\\sec z", "\\csc z", "\\cot z", "\\log z", "\\log_{3}z", "\\frac{z^2-1}{z^2+i}", "(1+2i)z^2-3iz+4",
++        "\\operatorname{floor}(z)", "\\operatorname{sign}(z)", "z^{i}", "e^{iz}+e^{-iz}"};
++    for (const char* f : cfun) test(f, true, Tier::F32, zs, 3e-5);
++    // special functions and loops
++    test("\\Gamma(z)", true, Tier::F32, {{0.3, 0.4}, {2.5, -1.5}, {1.1, 1.9}, {4.2, 0.3}, {-0.7, 0.8}, {-1.5, 1.5}}, 2e-4);
++    test("\\zeta(z)", true, Tier::F32, {{0.3, 0.4}, {2.5, -1.5}, {1.1, 1.9}, {4.2, 0.3}, {-0.7, 0.8}, {0.5, 14.1347}, {-3.5, 2}}, 2e-3);
++    test("z!", true, Tier::F32, {{0.3, 0.4}, {2.5, 0.0}, {3.0, 0.0}}, 2e-4);
++    test("\\sum_{n=0}^{20}z^n", true, Tier::F32, zs, 5e-5);
++    test("\\sum_{n=0}^{\\infty}\\left(\\frac{z}{3}\\right)^n", true, Tier::F32, {{0.3, 0.4}, {1, 1}, {-1.2, 0.7}}, 5e-5);
++    test("\\prod_{n=1}^{12}\\left(1-\\frac{z^2}{n^2}\\right)", true, Tier::F32, zs, 5e-5);
++    test("\\sum_{n=-\\infty}^{\\infty}\\frac{1}{n^2+z^2+1}", true, Tier::F32, {{0.3, 0.4}, {1, 1}}, 1e-3);
++    test("\\operatorname{iter}_{w=z}^{8}\\left(w-\\frac{w^3-1}{3w^2}\\right)", true, Tier::F32, {{0.7, 0.2}, {-0.5, 0.9}, {1.3, -0.4}}, 1e-4);
++    test("\\operatorname{esc}_{w=0}^{60}\\left(w^2+z\\right)", true, Tier::F32, {{0.3, 0.5}, {-0.8, 0.2}, {0.4, 0.4}, {1.0, 1.0}}, 1e-3);
++    test("f(z)+g(z,2)", true, Tier::F32, zs, 5e-5, {"f(z)=z^2+1", "g(z,w)=f(z)w"});
++    test("a z+b", true, Tier::F32, zs, 5e-5, {"a=2.5", "b=-1.25"});
++    // ---- real mode ---------------------------------------------------------------------------------------------------
++    const std::vector<Pt> xs = {{0.3, 0}, {-1.2, 0}, {2.5, 0}, {0.5, 0}, {-2.0, 0}, {1.1, 0}, {4.7, 0}, {-0.7, 0}};
++    const char* rfun[] = {"\\sin(x)=0", "\\cos(x)=0", "\\tan(x)=0", "\\arcsin(x)=0", "\\arccos(x)=0", "\\arctan(x)=0", "\\sinh(x)=0",
++        "\\cosh(x)=0", "\\tanh(x)=0", "\\operatorname{asinh}(x)=0", "\\operatorname{acosh}(x)=0", "\\operatorname{atanh}(x)=0", "e^{x}=0",
++        "\\ln(x)=0", "\\log(x)=0", "\\sqrt{x}=0", "|x|=0", "\\lfloor x\\rfloor=0", "\\lceil x\\rceil=0", "\\operatorname{round}(x)=0",
++        "\\operatorname{sign}(x)=0", "\\operatorname{mod}(x,0.7)=0", "\\min(x,0.5)+\\max(x,-0.5)=0", "\\operatorname{atan2}(x,2)=0",
++        "x^{2.5}=0", "x^{\\pi}=0", "x^3-2x^2+x=0", "\\frac{1}{x}=0", "\\sec(x)=0", "\\log_{2}(x)=0", "\\Gamma(x)=0", "\\zeta(x)=0",
++        "x!=0", "\\sum_{n=1}^{30}\\frac{\\sin(nx)}{n}=0", "\\prod_{n=1}^{10}\\left(1-\\frac{x^2}{n^2}\\right)=0", "x^2+y^2=0", "a x+b=0"};
++    for (const char* f : rfun) test(f, false, Tier::F32, xs, 5e-5, std::string(f) == "a x+b=0" ? std::vector<std::string>{"a=3", "b=-1"} : std::vector<std::string>{});
++    // ---- high-precision tiers ---------------------------------------------------------------------------------------
++    if (probe.f64) {
++        for (Tier t : {Tier::F64, Tier::DD}) {
++            const char* nm = t == Tier::F64 ? "f64" : "dd";
++            const char* alg[] = {"z^2+z", "\\frac{z}{z^2+1}", "(1+2i)z^3-\\overline{z}", "\\operatorname{esc}_{w=0}^{40}\\left(w^2+z\\right)",
++                                 "\\operatorname{iter}_{w=z}^{6}\\left(w-\\frac{w^3-1}{3w^2}\\right)", "\\sum_{n=0}^{10}z^n", "\\operatorname{Re}(z)z"};
++            for (const char* f : alg) { std::printf("  [%s] ", nm); test(f, true, t, zs, 1e-5); }
++        }
++        // the lo part of a double-double centre must matter: (1+1e-20)^2 - 1 = 2e-20, impossible in double
++        std::vector<cd> o; std::string e;
++        probe.run(true, Tier::DD, {"z^2-1"}, {{1.0, 0.0, 1e-20, 0.0}}, o, e);
++        bool ok = e.empty() && !o.empty() && std::fabs(o[0].real() - 2e-20) < 1e-24;
++        std::printf("%s double-double keeps the low part: (1+1e-20)^2-1 = %g (expected 2e-20)\n", ok ? "ok  " : "FAIL", o.empty() ? NAN : o[0].real());
++        if (!ok) ++fails;
++    }
++    std::printf("\n%d point checks, %d failing expression(s)\n", checks, fails);
++    return fails != 0;
++}

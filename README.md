@@ -290,6 +290,23 @@ Type `nabla`.
 Select **Key points** below a function. It marks zeros, maxima, minima and inflection points in the view.
 Click a mark to copy it.
 
+**Key points** also shows asymptotes as dashed lines with their equations.
+
+## Mouse trace
+Move the pointer near a `y=f(x)` graph. A label shows the point, the slope and the curvature.
+Clear **Mouse trace** to hide the label.
+
+## Roots and extrema in an interval
+| Input | Result |
+|---|---|
+| `\operatorname{root}(f,a,b)` | the smallest root of `f` on `[a, b]` |
+| `\operatorname{argmin}(f,a,b)` | the `x` where `f` is smallest on `[a, b]` |
+| `\operatorname{argmax}(f,a,b)` | the `x` where `f` is largest on `[a, b]` |
+
+- The variable is `x`. The limits must be finite.
+- Without a result, the value is "undefined".
+- These functions work in value lines and in `y=f(x)` graphs.
+
 ## Solve
 
 | Input | Result |

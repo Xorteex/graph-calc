@@ -98,3 +98,70 @@ std::vector<GraphPoint> keyPoints(const Fn& f, const Fn& d1, const Fn& d2, doubl
     return out;
 }
 }  // namespace calc
+
+namespace calc {
+namespace {
+// |f| grows without limit when x comes to p from one side
+bool blowsUp(const std::function<double(double)>& f, double p, int side) {
+    const double s = side * (1 + std::fabs(p));
+    const double a = std::fabs(f(p + 1e-3 * s)), b = std::fabs(f(p + 1e-6 * s)), c = std::fabs(f(p + 1e-9 * s));
+    return std::isfinite(a) && std::isfinite(b) && std::isfinite(c) && b - a > 0.5 && c - b >= 0.9 * (b - a);
+}
+}  // namespace
+
+std::vector<Asymptote> asymptotes(const std::function<double(double)>& f, double x0, double x1) {
+    std::vector<Asymptote> out;
+    auto vertical = [&](double p) {
+        if (std::fabs(p) < 1e-9) p = 0;
+        for (auto& a : out)
+            if (std::fabs(a.b - p) < 1e-6 * (1 + std::fabs(p))) return;
+        if (out.size() < 40 && (blowsUp(f, p, 1) || blowsUp(f, p, -1))) out.push_back({true, 0, p});
+    };
+    auto size = [&](double x) { const double v = std::fabs(f(x)); return std::isfinite(v) ? v : HUGE_VAL; };
+    const int n = 2000;
+    auto at = [&](int i) { return x0 + (x1 - x0) * i / n; };
+    std::vector<double> v(n + 1);
+    for (int i = 0; i <= n; ++i) v[i] = size(at(i));
+    for (int i = 1; i <= n; ++i) {
+        if ((v[i] == HUGE_VAL) != (v[i - 1] == HUGE_VAL)) {  // the edge of the domain, or a pole on a sample
+            double in = v[i] == HUGE_VAL ? at(i - 1) : at(i), outside = v[i] == HUGE_VAL ? at(i) : at(i - 1);
+            for (int k = 0; k < 100; ++k) {
+                const double m = 0.5 * (in + outside);
+                (size(m) == HUGE_VAL ? outside : in) = m;
+            }
+            vertical(outside);
+        } else if (i < n && v[i] != HUGE_VAL && v[i + 1] != HUGE_VAL && v[i] > v[i - 1] && v[i] >= v[i + 1]) {  // a peak of |f|
+            double a = at(i - 1), b = at(i + 1);
+            for (int k = 0; k < 120; ++k) {
+                const double m1 = a + (b - a) / 3, m2 = b - (b - a) / 3;
+                if (size(m1) < size(m2)) a = m1;
+                else b = m2;
+            }
+            vertical(0.5 * (a + b));
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const Asymptote& a, const Asymptote& b) { return a.b < b.b; });
+    auto snap = [](double value, double tol) { return std::fabs(value - std::round(value)) < tol ? std::round(value) + 0.0 : value; };
+    const size_t first = out.size();
+    for (int side : {-1, 1}) {  // y = m x + b: m and b must settle far away
+        const double X[3] = {side * 12345.678, side * 123456.78, side * 1234567.8};
+        double m[3], b[3];
+        for (int k = 0; k < 3; ++k) m[k] = (f(2 * X[k]) - f(X[k])) / X[k];
+        for (int k = 0; k < 3; ++k) b[k] = f(X[k]) - m[2] * X[k];
+        const double mt = 1e-4 * (1 + std::fabs(m[2])), bt = 1e-3 * (1 + std::fabs(b[2]));
+        if (!(std::fabs(m[0] - m[1]) <= mt && std::fabs(m[1] - m[2]) <= mt && std::fabs(b[0] - b[1]) <= 10 * bt && std::fabs(b[1] - b[2]) <= bt)) continue;
+        const double slope = snap(m[2], 1e-6), shift = snap(b[2], 1e-5);
+        bool same = true;  // the graph is the line itself
+        for (double x : {1.1, 7.3, 31.7}) same = same && std::fabs(f(side * x) - (slope * side * x + shift)) <= 1e-9 * (1 + std::fabs(f(side * x)));
+        for (size_t i = first; i < out.size(); ++i) same = same || (std::fabs(out[i].m - slope) < 1e-4 && std::fabs(out[i].b - shift) < 1e-3);
+        if (!same) out.push_back({false, slope, shift});
+    }
+    return out;
+}
+
+double curvature(const std::function<double(double)>& f, double x) {
+    const double h = 1e-4 * (1 + std::fabs(x)), a = f(x - h), b = f(x), c = f(x + h);
+    const double d1 = (c - a) / (2 * h), d2 = (c - 2 * b + a) / (h * h);
+    return d2 / std::pow(1 + d1 * d1, 1.5);
+}
+}  // namespace calc

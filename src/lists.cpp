@@ -13,7 +13,7 @@ constexpr size_t kMaxList = 10000;
 
 [[noreturn]] void fail(const std::string& m) { throw std::runtime_error(m); }
 
-bool isBinder(K k) { return k == K::Sum || k == K::Prod || k == K::Iter || k == K::Esc || k == K::Int || k == K::Limit || k == K::RegionInt || k == K::PathInt; }
+bool isBinder(K k) { return k == K::Sum || k == K::Prod || k == K::Iter || k == K::Esc || k == K::Int || k == K::Limit || k == K::RegionInt || k == K::PathInt || k == K::Search; }
 
 cd scalarOf(const NodeP& n, Env& env, const ListMap& lists) {
     ListValue v = evalList(n, env, lists);

@@ -163,6 +163,8 @@ int main() {
     expect("max stays max", "max(x)", "\\max \\left(x\\right)");
     for (const char* w : {"taylor", "maclaurin", "fourier", "dirderiv", "gradient", "levels"})
         expect(w, std::string(w) + "(a)", "\\operatorname{" + std::string(w) + "} \\left(a\\right)");
+    for (const char* w : {"root", "argmin", "argmax"})
+        expect(w, std::string(w) + "(a)", "\\operatorname{" + std::string(w) + "} \\left(a\\right)");
     expect("oint", "ointa", "\\oint_{a}");
     expect("iint", "iinta", "\\iint_{a}");
     expect("iiint", "iiinta", "\\iiint_{a}");

@@ -104,6 +104,7 @@ cd gammaC(cd z) {
     static const double g[8] = {676.5203681218851,   -1259.1392167224028,  771.32342877765313,
                                 -176.61502916214059, 12.507343278686905,   -0.13857109526572012,
                                 9.9843695780195716e-6, 1.5056327351493116e-7};
+    if (z.imag() == 0 && z.real() <= 0 && z.real() == std::floor(z.real())) return CNAN;  // a pole
     if (z.real() < 0.5) return PI / (std::sin(PI * z) * gammaC(1.0 - z));
     z -= 1.0;
     cd x = 0.99999999999980993;
@@ -428,6 +429,69 @@ cd evalLimit(const Node& n, Env& e) {
     if (std::abs(L - R) <= 1e-7 * (1.0 + std::abs(L))) return 0.5 * (L + R);
     throw std::runtime_error("limit does not exist (left and right limits differ)");
 }
+// ---- root, argmin, argmax on [lo, hi]: samples, then bisection or golden-section search ---------------------------------
+template <class F>
+double golden(F& g, double a, double b) {  // the minimum of g on [a, b]
+    const double r = 0.6180339887498949;
+    double c = b - r * (b - a), d = a + r * (b - a), gc = g(c), gd = g(d);
+    for (int k = 0; k < 90; ++k) {
+        if (gc < gd) { b = d; d = c; gd = gc; c = b - r * (b - a); gc = g(c); }
+        else { a = c; c = d; gc = gd; d = a + r * (b - a); gd = g(d); }
+    }
+    return 0.5 * (a + b);
+}
+
+cd evalSearch(const Node& n, Env& e) {
+    double a = realValue(eval(*n.a[0], e)), b = realValue(eval(*n.a[1], e));
+    if (!std::isfinite(a) || !std::isfinite(b)) throw std::runtime_error("root, argmin and argmax need a finite interval");
+    if (a > b) std::swap(a, b);
+    Bind bind(e, n.name, 0.0);
+    auto f = [&](double x) {
+        bind.set(x);
+        const double v = realValue(eval(*n.a[2], e));
+        return std::isfinite(v) ? v : NAN_;
+    };
+    const int N = 1000, kind = static_cast<int>(n.num);
+    auto at = [&](int i) { return i >= N ? b : a + (b - a) * i / N; };
+    if (kind == 0) {  // the smallest root
+        auto size = [&](double x) { const double v = std::fabs(f(x)); return std::isnan(v) ? HUGE_VAL : v; };
+        double pv = NAN_, ppv = NAN_;
+        for (int i = 0; i <= N; ++i) {
+            const double x = at(i), v = f(x);
+            if (v == 0) return x;
+            if (v * pv < 0) {
+                double lo = at(i - 1), hi = x, flo = pv;
+                for (int k = 0; k < 100; ++k) {
+                    const double m = 0.5 * (lo + hi), fm = f(m);
+                    if (fm == 0) return m;
+                    if (fm * flo < 0) hi = m;
+                    else { lo = m; flo = fm; }
+                }
+                const double r = 0.5 * (lo + hi);
+                if (std::fabs(f(r)) <= 1e-6 * (1 + std::min(std::fabs(v), std::fabs(pv)))) return r;  // else a pole or a jump
+            }
+            if (i >= 2 && pv * v > 0 && pv * ppv > 0 && std::fabs(pv) <= std::fabs(v) && std::fabs(pv) <= std::fabs(ppv)) {
+                const double r = golden(size, at(i - 2), x);  // a root that only touches the axis
+                if (size(r) < 1e-10) return r;
+            }
+            ppv = pv;
+            pv = v;
+        }
+        return CNAN;
+    }
+    auto g = [&](double x) { const double v = f(x); return std::isnan(v) ? HUGE_VAL : kind == 1 ? v : -v; };
+    int best = -1;
+    double low = HUGE_VAL;
+    for (int i = 0; i <= N; ++i) {
+        const double v = g(at(i));
+        if (v < low) { low = v; best = i; }
+    }
+    if (best < 0) return CNAN;
+    const double r = golden(g, at(std::max(best - 1, 0)), at(std::min(best + 1, N)));
+    const double x = g(r) < low ? r : at(best);
+    return g(x) < -1e12 ? CNAN : cd(x);  // no bound: there is no such point
+}
+
 bool evalCond(const Node& n, Env& e) {  // conditions compare real parts; NaN is false
     if (n.k == K::And) return evalCond(*n.a[0], e) && evalCond(*n.a[1], e);
     if (n.k == K::Or) return evalCond(*n.a[0], e) || evalCond(*n.a[1], e);
@@ -488,6 +552,7 @@ cd eval(const Node& n, Env& e) {
         }
         case K::Sum: case K::Prod: case K::Iter: case K::Esc: return evalLoop(n, e);
         case K::Int: return evalIntegral(n, e);
+        case K::Search: return evalSearch(n, e);
         case K::Limit: return evalLimit(n, e);
         case K::Piece: {
             const size_t m = n.a.size();

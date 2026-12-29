@@ -724,6 +724,10 @@ public:
         if (c == "taylor") { need(3, "taylor(f, a, n)"); return mk(K::Series, a, "taylor"); }
         if (c == "maclaurin") { need(2, "maclaurin(f, n)"); return mk(K::Series, {a[0], mk(K::Num), a[1]}, "taylor"); }
         if (c == "fourier") { need(3, "fourier(f, L, n)"); return mk(K::Series, a, "fourier"); }
+        if (c == "root" || c == "argmin" || c == "argmax") {  // the variable is x
+            need(3, "root(f, a, b), argmin(f, a, b) or argmax(f, a, b)");
+            return mk(K::Search, {a[1], a[2], a[0]}, "x", c == "root" ? 0 : c == "argmin" ? 1 : 2);
+        }
         auto d = [&](const char* v) { return mk(K::Deriv, {a[0]}, v, 1); };
         if (c == "dirderiv") {  // derivative of f along the direction (u, v)
             need(3, "dirderiv(f, u, v)");
@@ -837,7 +841,8 @@ public:
             ++p_;
             if (c == "maximize" || c == "minimize") return mk(K::Goal, {term()}, c);
             if (c == "solve") return solveCommand();
-            if (c == "taylor" || c == "maclaurin" || c == "fourier" || c == "dirderiv" || c == "gradient" || c == "levels") return tool(c);
+            if (c == "taylor" || c == "maclaurin" || c == "fourier" || c == "dirderiv" || c == "gradient" || c == "levels" ||
+                c == "root" || c == "argmin" || c == "argmax") return tool(c);
             if (c == "approx") {  // approx(x, y, n): |x - y| <= 0.5 10^-n, as 1 (true) or 0 (false)
                 std::vector<NodeP> a = argList();
                 if (a.size() != 3) err("write approx(x, y, decimal places)");
@@ -975,7 +980,7 @@ void freeVars(const Node& n, const std::set<std::string>& bound, std::set<std::s
         case K::Var:
             if (!bound.count(n.name)) out.insert(n.name);
             return;
-        case K::Sum: case K::Prod: case K::Iter: case K::Esc: case K::Int: {
+        case K::Sum: case K::Prod: case K::Iter: case K::Esc: case K::Int: case K::Search: {
             freeVars(*n.a[0], bound, out);
             freeVars(*n.a[1], bound, out);
             auto b2 = bound;
@@ -1063,7 +1068,7 @@ bool realValued(const Node& n, const std::set<std::string>& rv) {
             r2.insert(n.name);
             return realValued(*n.a[2], r2);
         }
-        case K::Esc: return true;
+        case K::Esc: case K::Search: return true;
         case K::Piece: {  // values are real (conditions do not matter)
             for (size_t i = 0; i < n.a.size(); ++i)
                 if ((i % 2 == 1 || (n.a.size() % 2 == 1 && i + 1 == n.a.size())) && !realValued(*n.a[i], rv)) return false;

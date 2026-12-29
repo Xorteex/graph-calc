@@ -810,6 +810,57 @@ int main(){
             ok_("a touching zero", has(touch, "zero", 1) && has(touch, "min", 1));
         }
     }
+    // root, argmin, argmax on an interval; poles of Gamma
+    {
+        check("\\operatorname{root}(x^{2}-2,0,2)", false, std::sqrt(2.0), 0, 1e-12);
+        check("\\operatorname{root}((x-1)^{2},0,3)", false, 1, 0, 1e-6);
+        check("\\operatorname{root}(\\sin x,1,10)", false, std::acos(-1.0), 0, 1e-12);
+        check("\\operatorname{argmin}((x-3)^{2}+1,0,10)", false, 3, 0, 1e-6);
+        check("\\operatorname{argmax}(\\sin x,0,3)", false, std::acos(-1.0) / 2, 0, 1e-6);
+        check("\\operatorname{argmin}(x,2,5)", false, 2, 0, 1e-9);
+        check("\\operatorname{root}(x^{2}-a,0,9)+1", false, 3, 0, 1e-9, 100, {{"a", 4}});
+        ParamMap pm;
+        Analysis A = analyze({"\\operatorname{root}(\\frac{1}{x},-1,1)", "\\operatorname{root}(x^{2}+1,-1,1)", "\\operatorname{argmin}(x,0,\\infty)",
+                              "f(x)=x^{2}-9", "\\operatorname{root}(f(x),0,10)", "y=x+\\operatorname{argmin}((x-a)^{2},0,1)"}, false, pm, 100);
+        bool ok = std::isnan(A.lines[0].value.real()) && std::isnan(A.lines[1].value.real()) && !A.lines[2].hasValue &&
+                  std::fabs(A.lines[4].value.real() - 3) < 1e-9 && A.lines[5].type == LT::Curve && pm.size() == 1 && pm.count("a");
+        printf("%s root: a pole is not a root; x is bound; infinite limits are an error\n", ok ? "ok  " : "FAIL");
+        if (!ok) fails++;
+        Analysis G = analyze({"\\Gamma(-2)", "(-1)!", "\\Gamma(0)", "\\Gamma(-1.5)"}, false, pm, 100);
+        bool ok2 = std::isnan(G.lines[0].value.real()) && std::isnan(G.lines[1].value.real()) && std::isnan(G.lines[2].value.real()) &&
+                   std::fabs(G.lines[3].value.real() - 2.3632718012073548) < 1e-9;
+        printf("%s Gamma is undefined at its poles\n", ok2 ? "ok  " : "FAIL");
+        if (!ok2) fails++;
+    }
+    // asymptotes and curvature
+    {
+        auto find = [](const std::vector<Asymptote>& v, bool vertical, double m, double b) {
+            for (auto& a : v)
+                if (a.vertical == vertical && std::fabs(a.m - m) < 1e-3 && std::fabs(a.b - b) < 1e-3) return true;
+            return false;
+        };
+        auto run = [](double (*f)(double)) { return asymptotes(f, -5, 5); };
+        auto a = run([](double x) { return 1 / (x - 1); });
+        auto b = run([](double x) { return (x * x + 1) / x; });
+        auto c = run([](double x) { return std::log(x); });
+        auto d = run([](double x) { return std::atan(x); });
+        const double h = std::acos(-1.0) / 2;
+        bool ok = a.size() == 2 && find(a, true, 0, 1) && find(a, false, 0, 0) && b.size() == 2 && find(b, true, 0, 0) && find(b, false, 1, 0) &&
+                  c.size() == 1 && find(c, true, 0, 0) && d.size() == 2 && find(d, false, 0, h) && find(d, false, 0, -h);
+        printf("%s asymptotes: vertical, horizontal, slant (%zu %zu %zu %zu)\n", ok ? "ok  " : "FAIL", a.size(), b.size(), c.size(), d.size());
+        if (!ok) fails++;
+        auto t = run([](double x) { return std::tan(x); });
+        auto none = [&](double (*f)(double)) { return run(f).empty(); };
+        bool ok2 = t.size() == 4 && find(t, true, 0, h) && find(t, true, 0, -3 * h) && none([](double x) { return 2 * x + 1; }) &&
+                   none([](double x) { return x * x; }) && none([](double x) { return std::sqrt(x); }) && none([](double x) { return std::sin(x); }) &&
+                   none([](double x) { return (x * x - 1) / (x - 1); }) && run([](double x) { return 1 / (1 + 1000 * x * x); }).size() == 1;
+        printf("%s asymptotes: tan has four in view; lines, holes and sharp peaks have no vertical one (%zu)\n", ok2 ? "ok  " : "FAIL", t.size());
+        if (!ok2) fails++;
+        const double k = curvature([](double x) { return x * x; }, 0), k1 = curvature([](double x) { return std::sqrt(1 - x * x); }, 0.5);
+        bool ok3 = std::fabs(k - 2) < 1e-4 && std::fabs(k1 + 1) < 1e-4;
+        printf("%s curvature: %g %g\n", ok3 ? "ok  " : "FAIL", k, k1);
+        if (!ok3) fails++;
+    }
     // classification
     {
         std::vector<std::string> src={"y=\\sin(ax)","x^2+y^2=r^2","y\\le x","a=2","(\\cos t,\\sin t)","(1,2)","q=a+1","3+4","\\sin x","f(x)=x","", "2+"}; ParamMap pm;

@@ -226,6 +226,7 @@ private:
     bool intersect = false, showCorners = false;           // inequality lines as one region; corner points
     std::set<int> merged;                                  // lines that are part of the common region
     bool showIntersections = false;
+    bool mouseTrace = true;                                // the point of a graph below the mouse
     std::vector<std::pair<ImVec2, std::string>> crossings; // where two different lines meet
     double viewBox[4] = {-10, -10, 10, 10};                // of the last overlay computation
     struct Solved { int version = -1; bool infinite = false; std::vector<std::array<double, 2>> points; };
@@ -322,7 +323,7 @@ private:
         glfwSetWindowFocusCallback(window, [](GLFWwindow* w, int) { self(w)->wake = 3; });
         glfwSetCursorPosCallback(window, [](GLFWwindow* w, double, double) {
             App* a = self(w);
-            if (a->uiMouse() || glfwGetMouseButton(w, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) a->wake = 3;
+            if (a->mouseTrace || a->uiMouse() || glfwGetMouseButton(w, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) a->wake = 3;
         });
         glfwSetMouseButtonCallback(window, [](GLFWwindow* w, int, int, int) { self(w)->wake = 3; });
         glfwSetCharCallback(window, [](GLFWwindow* w, unsigned int) { self(w)->wake = 3; });
@@ -836,7 +837,7 @@ private:
             {"system of equations", "\\begin{system}x^{2}+y^{2}=25\\\\y=x+1\\end{system}"},
             {"differential system", "\\begin{system}x'=y\\\\y'=-\\sin(x)-\\frac{y}{4}\\end{system}"},
             {"linear program", "\\begin{system}x+y\\le 4\\\\x\\le 3\\\\x\\ge 0\\\\y\\ge 0\\\\\\operatorname{maximize}(3x+2y)\\end{system}"},
-            {"solve", "\\operatorname{solve}(x^{2}=2,x)"}, {"slope field", "y'=x-y"}, {"double integral", "\\iint_{x^{2}+y^{2}<1}x^{2}\\,dA"}, {"contour integral", "\\oint_{|z|=1}\\frac{1}{z}\\,dz"},
+            {"solve", "\\operatorname{solve}(x^{2}=2,x)"}, {"root in an interval", "\\operatorname{root}(x^{2}-2,0,2)"}, {"argmin", "\\operatorname{argmin}((x-1)^{2},0,3)"}, {"slope field", "y'=x-y"}, {"double integral", "\\iint_{x^{2}+y^{2}<1}x^{2}\\,dA"}, {"contour integral", "\\oint_{|z|=1}\\frac{1}{z}\\,dz"},
             {"divergence", "\\nabla\\cdot(x^{2},y^{2})"},
             {"Taylor series", "y=\\operatorname{taylor}(\\sin x,0,n)"}, {"Fourier series", "y=\\operatorname{fourier}(x,\\pi,n)"},
             {"level curves", "\\operatorname{levels}(x^{2}-y^{2})"}, {"gradient", "\\operatorname{gradient}(x^{2}+y^{2})"},
@@ -1081,6 +1082,7 @@ private:
                 addItem(calc::tableLatex({{1, 1}, {2, 4}, {3, 9}}));
                 items.back().table = true;
             }
+            ImGui::SameLine(); ImGui::Checkbox("Mouse trace", &mouseTrace);
         }
         ImGui::Separator();
 
@@ -1498,10 +1500,77 @@ private:
             d1 = function(first);
             d2 = function(calc::differentiate(first, var, an.funcs));
         } catch (const std::exception&) {}
+        asymptoteOverlay(c, f, ov);
         for (auto& p : calc::keyPoints(f, d1, d2, viewBox[0], viewBox[2])) {
             if (p.x < viewBox[0] || p.x > viewBox[2] || p.y < viewBox[1] || p.y > viewBox[3] || ov.marks.size() >= 60) continue;
             ov.marks.push_back({toScreen(c, p.x, p.y), std::string(p.kind) + " " + pointText(p.x, p.y)});
         }
+    }
+
+    // asymptotes of one graph: dashed lines, each with its equation
+    void asymptoteOverlay(const Ctx& c, const std::function<double(double)>& f, Overlay& ov) const {
+        const float left = showSidebar ? 430.0f * uiScale : 0.0f;
+        for (const calc::Asymptote& a : calc::asymptotes(f, viewBox[0], viewBox[2])) {
+            calc::Polyline line;
+            const double xa = a.vertical ? a.b : viewBox[0], xb = a.vertical ? a.b : viewBox[2];
+            const ImVec2 p = toScreen(c, xa, a.vertical ? viewBox[1] : a.m * xa + a.b), q = toScreen(c, xb, a.vertical ? viewBox[3] : a.m * xb + a.b);
+            if (std::fabs(p.y) > 1e6 || std::fabs(q.y) > 1e6) continue;
+            line.pts = {{p.x, p.y}, {q.x, q.y}};
+            for (auto& d : calc::dashPolyline(line, 9 * uiScale, 7 * uiScale)) {
+                std::vector<ImVec2> strip;
+                for (auto& v : d) strip.push_back(ImVec2(float(v[0]), float(v[1])));
+                ov.guides.push_back(strip);
+            }
+            std::string text = "x = " + coord(a.b);
+            if (!a.vertical) {
+                const std::string slope = a.m == 1 ? "x" : a.m == -1 ? "-x" : coord(a.m) + " x";
+                text = "y = " + (a.m == 0 ? coord(a.b) : slope + (a.b == 0 ? "" : (a.b < 0 ? " - " : " + ") + coord(std::fabs(a.b))));
+            }
+            const float x = a.vertical ? p.x : left + 90 * uiScale;
+            const float y = a.vertical ? 24 * uiScale : toScreen(c, c.cx + (x - c.W / 2) * c.s, a.m * (c.cx + (x - c.W / 2) * c.s) + a.b).y;
+            ov.levels.push_back({ImVec2(x, y), text});
+        }
+    }
+
+    // the graph below the mouse: point, slope and curvature
+    void drawMouseTrace(const Ctx& c, ImDrawList* dl) {
+        const ImGuiIO& io = ImGui::GetIO();
+        if (!mouseTrace || complexMode || io.WantCaptureMouse || heldLine >= 0 || dragging || !ImGui::IsMousePosValid()) return;
+        calc::Env env;
+        env.funcs = &an.funcs;
+        env.maxTerms = maxTerms;
+        for (auto& kv : params) env.set(kv.first, kv.second.v);
+        const double x = c.cx + (io.MousePos.x - c.W / 2) * c.s;
+        double best = 14.0 * uiScale, by = 0, slope = 0, bend = 0;
+        ImU32 col = 0;
+        for (size_t i = 0; i < an.lines.size(); ++i) {
+            const calc::LineInfo& L = an.lines[i];
+            const size_t o = ownerOf(i);
+            const bool graph = L.type == calc::LT::Curve || (L.type == calc::LT::FuncDef && L.fparams.size() == 1);
+            if (!graph || o >= items.size() || !items[o].visible) continue;
+            const std::string var = L.type == calc::LT::Curve ? "x" : L.fparams[0];
+            const std::function<double(double)> f = [&](double at) {
+                env.set(var, at);
+                try { return calc::realValue(calc::eval(*L.expr, env)); } catch (const std::exception&) { return std::nan(""); }
+            };
+            const double y = f(x), away = std::fabs(toScreen(c, x, y).y - io.MousePos.y);
+            if (!std::isfinite(y) || !(away < best)) continue;
+            best = away;
+            by = y;
+            const double h = std::max(c.s * 1e-2, 1e-6 * (1 + std::fabs(x)));
+            slope = (f(x + h) - f(x - h)) / (2 * h);
+            bend = calc::curvature(f, x);
+            col = ImGui::GetColorU32(items[o].color);
+        }
+        if (!col) return;
+        const ImVec2 p = toScreen(c, x, by);
+        dl->AddCircleFilled(p, 5.5f, col);
+        dl->AddCircle(p, 5.5f, IM_COL32(255, 255, 255, 220), 0, 1.5f);
+        char b[160];
+        std::snprintf(b, sizeof b, "(%.5g, %.5g)  slope %.4g  curvature %.4g", x, by, slope, bend);
+        const ImVec2 at(p.x + 10, p.y + 10), size = ImGui::CalcTextSize(b);
+        dl->AddRectFilled(ImVec2(at.x - 4, at.y - 2), ImVec2(at.x + size.x + 4, at.y + size.y + 2), IM_COL32(255, 255, 255, 225), 4.0f);
+        dl->AddText(at, IM_COL32(30, 30, 30, 255), b);
     }
 
     void systemOverlay(const Ctx& c, const calc::LineInfo& L, calc::Env env, Overlay& ov, std::string& text) {
@@ -1875,6 +1944,7 @@ private:
             for (auto& d : overlays[i].dots) { dl->AddCircleFilled(d, 5.5f, col); dl->AddCircle(d, 5.5f, IM_COL32(255, 255, 255, 220), 0, 1.5f); }
         }
         for (auto& m : crossings) drawMark(dl, m);
+        drawMouseTrace(c, dl);
     }
 
     // ============================================================================ vulkan =======

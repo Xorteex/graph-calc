@@ -111,8 +111,14 @@ vec2 c_gamma_pos(vec2 z) {
     vec2 e = c_mul(z + vec2(0.5, 0.0), c_ln(t)) - t;
     return 2.5066282746310002 * c_mul(c_exp(e), x);
 }
+vec2 c_sinpi(vec2 z) {  // sin(pi z); the argument is reduced first, so it stays exact near integers
+    float n = floor(z.x + 0.5);
+    vec2 s = c_sin(PI * vec2(z.x - n, z.y));
+    return mod(n, 2.0) == 0.0 ? s : -s;
+}
 vec2 c_gamma(vec2 z) {
-    if (z.x < 0.5) return c_div(vec2(PI, 0.0), c_mul(c_sin(PI * z), c_gamma_pos(vec2(1.0, 0.0) - z)));
+    if (z.y == 0.0 && z.x <= 0.0 && z.x == floor(z.x)) return c_nan();  // a pole
+    if (z.x < 0.5) return c_div(vec2(PI, 0.0), c_mul(c_sinpi(z), c_gamma_pos(vec2(1.0, 0.0) - z)));
     return c_gamma_pos(z);
 }
 vec2 c_fact(vec2 a) { return c_gamma(a + vec2(1.0, 0.0)); }
@@ -571,6 +577,7 @@ private:
             case K::Call: return call(n, sc);
             case K::Sum: case K::Prod: case K::Iter: case K::Esc: case K::Int: return loop(n, sc);
             case K::Piece: return piece(n, sc);
+            case K::Search: throw GenError("root, argmin and argmax run on the CPU only (they work in value lines and y=f(x) graphs)");
             case K::Limit: throw GenError("limits are evaluated on the CPU only (they work in value lines, not in plots)");
             default: throw GenError("this kind of expression cannot be drawn");
         }

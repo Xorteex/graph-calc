@@ -17,7 +17,7 @@ Priorities:
 ## 1. Real analysis
 Goal: include all tools of a calculus or real-analysis course. The user types math and sees the plot immediately.
 
-Next items: trace with the mouse, `root` and `argmin`, series tools.
+Next items: series tools, more special functions.
 
 **Curves and relations**
 - [x] Piecewise functions, restrictions and `\begin{cases}`. Open: a multi-row editor element.
@@ -59,9 +59,11 @@ Next items: trace with the mouse, `root` and `argmin`, series tools.
 
 **Analysis tools on a graph**
 - [x] Automatic marks: zeros, extrema, inflection points, intersections. Click to copy coordinates.
-- [ ] Automatic marks for asymptotes.
-- [ ] Trace a curve with the mouse. Show `(x, f(x))`, slope and curvature.
-- [ ] Functions `\operatorname{root}` and `\operatorname{argmin}` for use in expressions.
+- [x] Automatic marks for asymptotes (vertical, horizontal, slant) with **Key points**.
+- [x] Trace a graph with the mouse. Show `(x, f(x))`, slope and curvature.
+  Open: parametric, polar and implicit curves.
+- [x] Functions `\operatorname{root}`, `\operatorname{argmin}` and `\operatorname{argmax}` on an interval.
+  Open: GPU plots.
 - [ ] Series tools: partial sums, ratio and root tests, radius of convergence.
 - [ ] More special functions: erf, Bessel, Beta, digamma, polylog, Lambert W, elliptic integrals (CPU first).
 - [ ] Number formats: exact fractions, scientific notation, more digits (double-double).
@@ -183,7 +185,7 @@ Goal: surfaces and volumes with an orbit camera, exact and fast.
 
 **Known problems (also in ROADMAP §7)**
 - [ ] Variable exponents (`z^n`) at float64 and double-double.
-- [ ] Γ and factorial near negative integers give incorrect GPU values, not NaN or ∞.
+- [x] Γ and factorial are undefined at their poles and accurate near them (CPU and GPU).
 - [ ] The editor shows `\sqrt[n]{x}` as raw text. Add an `NthRoot` element.
 - [ ] Selection works only in one sequence. Add selection across structures.
 

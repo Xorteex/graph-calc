@@ -69,7 +69,7 @@ NodeP subst(const NodeP& n, const Subst& m) {
         return it == m.end() ? n : it->second;
     }
     NodeP c = std::make_shared<Node>(*n);
-    bool binds = n->k == K::Sum || n->k == K::Prod || n->k == K::Iter || n->k == K::Esc || n->k == K::Int;
+    bool binds = n->k == K::Sum || n->k == K::Prod || n->k == K::Iter || n->k == K::Esc || n->k == K::Int || n->k == K::Search;
     if (binds) {
         Subst inner = m;
         inner.erase(n->name);

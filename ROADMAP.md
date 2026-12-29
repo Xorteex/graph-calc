@@ -50,7 +50,7 @@ vk-fractals/
 │  ├─ lists.cpp             lists, ranges, list functions                                  ~170
 │  ├─ systems.cpp           exact forms, Gauss, linear programming, roots                    ~450
 │  ├─ series.cpp            Taylor and Fourier series                                        ~220
-│  ├─ flow.cpp              solution curves, level values                                     ~55
+│  ├─ flow.cpp              solution curves, levels, asymptotes                                    ~55
 │  ├─ integrals.cpp         integrals over regions and closed paths                        ~200
 │  ├─ drag.cpp              draggable points                                                 ~170
 │  ├─ fit.cpp               regression and value tables                                      ~130
@@ -91,6 +91,7 @@ CMake libraries:
 - Solvers: `exactForm`, `solveLinear`, `solveLinearProgram`, `polynomialRoots`, `solveOne`, `solveComplex`,
   `equilibriumKind`, `SystemInfo`.
 - Integrals and key points: `evalRegionIntegral`, `evalPathIntegral`, `keyPoints`.
+- Search: `K::Search` (`root`, `argmin`, `argmax`). Graph tools: `asymptotes`, `curvature`.
 - Series and flows: `expandSeries`, `replaceSeries`, `traceFlow`, `levelValues`.
 - Regions: `intersectRegions`, `solveSystem`, `cornerPoints`, `polarPeriod`. Tables: `fitCurve`, `tableLatex`, `literalTable`.
 - GLSL: `enum Tier{F32,F64,DD}`, `GenRequest`, `GenResult`, `generate()`, `vertexShaderSource()`.
@@ -127,6 +128,7 @@ CMake libraries:
 - `evalCond`: `And`, `Or`, `Not` and relations. It compares real parts.
 - `K::Piece`: the first true condition wins. Without a default, the result is NaN.
 - `evalIntegral`: adaptive Gauss–Kronrod. It sets `Env::truncated` if the result does not converge.
+- `evalSearch`: `root`, `argmin`, `argmax` with samples, bisection and golden-section search.
 - `evalLimit`: one or two sides, ±∞, Richardson extrapolation. It can report "does not exist".
 - `gammaC`, `zetaC`, `zetaCoeffs`, `fmtValue`.
 - The GPU equivalents are in `codegen.cpp`.
@@ -222,7 +224,9 @@ CMake libraries:
 | Taylor, Fourier | latex.cpp `tool`, series.cpp, analyze.cpp |
 | Slope fields, gradient, level curves, area | flow.cpp, main.cpp `flowOverlay`, `gradientOverlay`, `levelOverlay`, `areaOverlay` |
 | `iint`, `iiint`, `oint`, `nabla` | latex.cpp, integrals.cpp, mathedit.cpp, mathview.cpp |
-| Key points | flow.cpp `keyPoints`, main.cpp `keyOverlay` |
+| Key points, asymptotes | flow.cpp `keyPoints`, `asymptotes`, main.cpp `keyOverlay` |
+| Mouse trace | main.cpp `drawMouseTrace` |
+| `root`, `argmin`, `argmax` | latex.cpp `tool`, eval.cpp `evalSearch` |
 | Add a math function | latex.cpp, calc.hpp `enum F`, eval.cpp `evalFunc`, codegen.cpp `Gen::func`, mathedit.cpp |
 | New syntax or parse error | latex.cpp `Parser` |
 | Large operator or fractal loop | latex.cpp `bigOp`, eval.cpp `evalLoop`, codegen.cpp `Gen::loop`, mathedit.cpp `expandWord` |
@@ -264,15 +268,16 @@ The last Linux checks were successful: all tests, 927 GPU comparisons (lavapipe)
 The user interface ran on Linux (Xvfb). The Windows build was not examined.
 
 1. Variable exponents (`z^n` with a loop variable) do not work at float64 or double-double. They work at float32.
-2. On the GPU, Γ and factorial near negative integers give incorrect values, not NaN.
-3. The editor shows `\sqrt[n]{x}` as raw text. Selection works only in one sequence.
-4. Calculus:
+2. The editor shows `\sqrt[n]{x}` as raw text. Selection works only in one sequence.
+3. Calculus:
    - Limits work only in value lines.
    - Derivatives of Γ, ζ, arg, `iter`, `esc` and limits do not work.
    - Indefinite integrals do not work. Write `\int_0^x`.
    - GPU integrals need finite limits and smooth functions.
    - Some difficult integrals show "not converged".
-5. Lists do not work in functions, sums or integrals.
+   - `root`, `argmin` and `argmax` use 1000 samples. They can miss narrow details. They do not run on the GPU.
+   - The asymptote search can miss a very weak growth. The mouse trace works only on `y=f(x)` graphs.
+4. Lists do not work in functions, sums or integrals.
    The GPU draws a maximum of 16 relations.
    **Corners** does not find a corner inside one boundary.
-6. Region integrals run on each analysis. A triple integral can make typing slow.
+5. Region integrals run on each analysis. A triple integral can make typing slow.

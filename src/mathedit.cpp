@@ -30,7 +30,8 @@ const std::set<std::string>& opNames() {
                                             "floor", "ceil", "gamma_fn", "asinh", "acosh", "atanh",
                                             "total", "mean", "length",
                                             "median", "dispersion", "stdev", "range", "approx", "for", "sort", "solve", "maximize", "minimize",
-                                              "taylor", "maclaurin", "fourier", "dirderiv", "gradient", "levels"};
+                                              "taylor", "maclaurin", "fourier", "dirderiv", "gradient", "levels",
+                                              "root", "argmin", "argmax"};
     return s;
 }
 bool italicGreek(const std::string& n) { return n != "pi" && n != "tau" && !n.empty() && std::islower(static_cast<unsigned char>(n[0])); }
@@ -512,6 +513,12 @@ bool Doc::expandWord() {
     if (w == i) return false;
     std::string word;
     for (int k = w; k < i; ++k) word += s.el[k].disp[0];
+    if (w > 0 && s.el[w - 1].latex == "\\operatorname{arg}" && (word == "min" || word == "max")) {  // arg + min
+        s.el.erase(s.el.begin() + w, s.el.begin() + i);
+        s.el[w - 1] = mkName("arg" + word, "\\operatorname{arg" + word + "}");
+        c.idx = w;
+        return true;
+    }
     // sin + h -> sinh
     if (w > 0 && s.el[w - 1].t == T::Name && s.el[w - 1].func) {
         std::string cand = s.el[w - 1].disp + word;
@@ -543,7 +550,7 @@ bool Doc::expandWord() {
     if (key == "infty" || key == "infinity") { replace(mkName("\xe2\x88\x9e", "\\infty")); return true; }
     static const std::set<std::string> ops = {"mod", "sign", "round", "Re", "Im", "arg", "atan2", "total", "mean", "length",
                                             "median", "dispersion", "stdev", "range", "approx", "for", "sort", "solve", "maximize", "minimize",
-                                              "taylor", "maclaurin", "fourier", "dirderiv", "gradient", "levels"};
+                                              "taylor", "maclaurin", "fourier", "dirderiv", "gradient", "levels", "root"};
     if (ops.count(key)) { replace(mkName(key, "\\operatorname{" + key + "}")); return true; }
     if (key == "sum" || key == "prod") {
         Elem e = mkBigOp(key);

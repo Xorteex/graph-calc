@@ -21,8 +21,9 @@ using cd = std::complex<double>;
 // Solve {f...}: name = the unknowns "x" or "x,y".   Goal {f}: maximize / minimize row of a system.
 // Series {f, center or half period, order}: name = taylor / fourier.   Plot {..}: name = gradient {fx, fy[, px, py]} / levels {f}.
 // RegionInt {condition, f}: name = "x,y" or "x,y,z".   PathInt {path.., f..}: name = dz / ds / dr, num = kind of path.
+// Search {lo,hi,body}: root (num 0), argmin (1) or argmax (2) of body for binder `name` on [lo, hi].
 // Conditions are Rel / And nodes (chained comparisons 0<x<5 become And of two Rel); they compare real parts.
-enum class K { Num, Var, Neg, Add, Sub, Mul, Div, Pow, Func, Call, Sum, Prod, Iter, Esc, Abs, Fact, Rel, Tuple, Deriv, Int, Limit, And, Piece, Or, Not, List, Range, Reduce, Index, For, Solve, Goal, Series, Plot, RegionInt, PathInt };
+enum class K { Num, Var, Neg, Add, Sub, Mul, Div, Pow, Func, Call, Sum, Prod, Iter, Esc, Abs, Fact, Rel, Tuple, Deriv, Int, Limit, And, Piece, Or, Not, List, Range, Reduce, Index, For, Solve, Goal, Series, Plot, RegionInt, PathInt, Search };
 
 enum F {
     F_SIN, F_COS, F_TAN, F_SEC, F_CSC, F_COT, F_ASIN, F_ACOS, F_ATAN, F_SINH, F_COSH, F_TANH,
@@ -243,6 +244,12 @@ cd evalPathIntegral(const Node& n, Env& env);
 struct GraphPoint { double x, y; const char* kind; };  // "zero", "max", "min", "inflection"
 std::vector<GraphPoint> keyPoints(const std::function<double(double)>& f, const std::function<double(double)>& d1,
                                   const std::function<double(double)>& d2, double x0, double x1);  // d2 can be empty
+
+// ---- asymptotes and curvature (flow.cpp) ----
+struct Asymptote { bool vertical; double m, b; };  // vertical: x = b.  Else y = m x + b.
+// Vertical asymptotes between x0 and x1, then horizontal and slant ones towards -infinity and +infinity.
+std::vector<Asymptote> asymptotes(const std::function<double(double)>& f, double x0, double x1);
+double curvature(const std::function<double(double)>& f, double x);  // signed, of y = f(x)
 
 // ---- draggable points (drag.cpp) ----
 struct Drag {

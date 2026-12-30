@@ -34,8 +34,13 @@ namespace {
 const char* kFuncNames[F_COUNT] = {"sin", "cos", "tan", "sec", "csc", "cot", "asin", "acos", "atan", "sinh", "cosh",
                                    "tanh", "asinh", "acosh", "atanh", "exp", "ln", "log", "sqrt", "abs", "re", "im",
                                    "arg", "conj", "floor", "ceil", "round", "sign", "gamma", "zeta", "mod", "min",
-                                   "max", "atan2"};
-int arity(int f) { return (f == F_MOD || f == F_MIN || f == F_MAX || f == F_ATAN2) ? 2 : 1; }
+                                   "max", "atan2", "erf", "erfc", "digamma", "Beta", "besselj", "bessely", "besseli",
+                                   "polylog", "lambertw", "lambertwm", "elliptick", "elliptice", "ellipticf", "ellipticeinc"};
+int arity(int f) {
+    const bool two = f == F_MOD || f == F_MIN || f == F_MAX || f == F_ATAN2 || f == F_BETA || f == F_BESSELJ || f == F_BESSELY ||
+                     f == F_BESSELI || f == F_POLYLOG || f == F_ELLIPF || f == F_ELLIPEINC;
+    return two ? 2 : 1;
+}
 
 const std::map<std::string, std::string>& aliases() {
     static const std::map<std::string, std::string> m = {
@@ -770,7 +775,7 @@ public:
 
     NodeP primary() {
         const Tok k = cur();
-        if (k.t == T::Num) { ++p_; return mk(K::Num, {}, "", k.v); }
+        if (k.t == T::Num) { ++p_; return mk(K::Num, {}, k.s, k.v); }
         if (k.t == T::Id) {
             std::string name = identName();
             if (ctx_.funcs.count(name)) {

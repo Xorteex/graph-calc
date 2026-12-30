@@ -861,6 +861,126 @@ int main(){
         printf("%s curvature: %g %g\n", ok3 ? "ok  " : "FAIL", k, k1);
         if (!ok3) fails++;
     }
+    // ---- special functions ------------------------------------------------------------------------------------------
+    {
+        const double pi = std::acos(-1.0);
+        check("\\operatorname{erf}(1)", false, 0.842700792949715, 0, 1e-12);
+        check("\\operatorname{erfc}(3)\\cdot 100000", false, 2.209049699858544, 0, 1e-10);
+        check("\\operatorname{erf}(i)", true, 0, 1.650425758797543, 1e-12);
+        check("\\operatorname{erf}(2+3i)", true, -20.82946142761456, 8.687318271470163, 1e-9);
+        check("\\operatorname{erf}(-5)", false, -1, 0, 1e-11);
+        check("\\operatorname{digamma}(1)", false, -0.5772156649015329, 0, 1e-12);
+        check("\\operatorname{digamma}(0.5)", false, -1.963510026021423, 0, 1e-12);
+        check("\\operatorname{Beta}(2,3)", false, 1.0 / 12, 0, 1e-12);
+        check("\\operatorname{Beta}(0.5,0.5)", false, pi, 0, 1e-12);
+        check("\\operatorname{besselj}(0,1)", false, 0.7651976865579666, 0, 1e-12);
+        check("\\operatorname{besselj}(-1,1)", false, -0.4400505857449335, 0, 1e-12);
+        check("\\operatorname{bessely}(0,1)", false, 0.08825696421567698, 0, 1e-12);
+        check("\\operatorname{besseli}(0,1)", false, 1.266065877752008, 0, 1e-12);
+        check("\\operatorname{besselj}(0,i)", true, 1.266065877752008, 0, 1e-12);
+        check("\\operatorname{polylog}(2,0.5)", false, 0.5822405264650125, 0, 1e-12);
+        check("\\operatorname{polylog}(2,1)", false, pi * pi / 6, 0, 1e-9);
+        check("\\operatorname{polylog}(2,-1)", false, -pi * pi / 12, 0, 1e-9);
+        check("\\operatorname{polylog}(2,2)", true, pi * pi / 4, -pi * std::log(2.0), 1e-9);
+        check("\\operatorname{polylog}(3,0.5)", false, 0.5372131936080402, 0, 1e-10);
+        check("\\operatorname{polylog}(1,0.9)", false, -std::log(0.1), 0, 1e-10);
+        check("\\operatorname{polylog}(0.5,-1)", false, -0.604898643421630, 0, 1e-9);
+        check("\\operatorname{lambertw}(1)", false, 0.5671432904097838, 0, 1e-12);
+        check("\\operatorname{lambertw}(e)", false, 1, 0, 1e-12);
+        check("\\operatorname{lambertwm}(-0.1)", false, -3.577152063957297, 0, 1e-12);
+        check("\\operatorname{elliptick}(0.5)", false, 1.854074677301372, 0, 1e-12);
+        check("\\operatorname{elliptice}(0.5)", false, 1.350643881047675, 0, 1e-12);
+        check("\\operatorname{ellipticf}(\\frac{\\pi}{2},0.5)", false, 1.854074677301372, 0, 1e-12);
+        check("\\operatorname{ellipticeinc}(\\frac{\\pi}{2},0.5)", false, 1.350643881047675, 0, 1e-12);
+        check("\\operatorname{ellipticf}(4,0)", false, 4, 0, 1e-12);
+        check("\\frac{d}{da}\\operatorname{erf}(a)", false, 0.4151074974205947, 0, 1e-12, 100, {{"a", 1}});
+        check("\\frac{d}{da}\\operatorname{lambertw}(a)", false, 0.3618962566348892, 0, 1e-12, 100, {{"a", 1}});
+        check("\\frac{d}{da}\\operatorname{besselj}(0,a)", false, -0.4400505857449335, 0, 1e-12, 100, {{"a", 1}});
+    }
+    auto ok_ = [&](const char* what, bool ok) { printf("%s %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; };
+    {   // CPU-only functions draw as graphs; the GPU line types say why they cannot
+        ParamMap pm;
+        Analysis A = analyze({"y=\\operatorname{erf}(x)", "x^{2}+\\operatorname{erf}(y)=1", "f(x)=\\operatorname{lambertw}(x)", "f(x)=y"}, false, pm, 100);
+        ok_("new functions: graphs work, implicit curves report an error", A.lines[0].type == LT::Curve && A.lines[1].type == LT::Error && A.lines[3].type == LT::Error);
+        Analysis C = analyze({"\\operatorname{erf}(z)"}, true, pm, 100);
+        ok_("new functions: a complex picture reports an error", C.lines[0].type == LT::Error);
+    }
+    // ---- number formats ---------------------------------------------------------------------------------------------
+    {
+        auto text = [&](std::vector<std::string> d, NumFormat f) {
+            ParamMap pm;
+            Analysis A = analyze(d, false, pm, 100);
+            Env env;
+            env.funcs = &A.funcs;
+            for (auto& kv : pm) env.set(kv.first, kv.second.v);
+            const LineInfo& L = A.lines.back();
+            Formatted r = formatValue(A, L.expr, L.value, f, false, env);
+            return r.ok ? r.text + (r.exact ? "" : " ~") : std::string("-");
+        };
+        auto is = [&](std::vector<std::string> d, NumFormat f, const std::string& want) {
+            const std::string got = text(d, f);
+            printf("%s format %-45s %s\n", got == want ? "ok  " : "FAIL", d.back().c_str(), got.c_str());
+            if (got != want) fails++;
+        };
+        is({"\\frac{1}{3}+\\frac{1}{6}"}, NumFormat::Fraction, "1/2");
+        is({"0.1+0.2"}, NumFormat::Fraction, "3/10");
+        is({"a=\\frac{1}{7}", "7a+a"}, NumFormat::Fraction, "8/7");
+        is({"\\sum_{n=1}^{10}\\frac{1}{n}"}, NumFormat::Fraction, "7381/2520");
+        is({"\\sqrt{2}"}, NumFormat::Fraction, "\xe2\x88\x9a" "2 ~");
+        is({"\\pi"}, NumFormat::Fraction, "-");
+        is({"123456"}, NumFormat::Scientific, "1.23456 \xc3\x97 10^5");
+        is({"-0.00001"}, NumFormat::Scientific, "-1 \xc3\x97 10^-5");
+        is({"\\frac{1}{3}"}, NumFormat::Digits32, "0.33333333333333333333333333333333");
+        is({"0.1+0.2"}, NumFormat::Digits32, "0.3");
+        is({"\\pi"}, NumFormat::Digits32, "3.1415926535897932384626433832795");
+        is({"\\sqrt{2}"}, NumFormat::Digits32, "1.4142135623730950488016887242097");
+        is({"30!"}, NumFormat::Digits32, "2.6525285981219105863630848000000 \xc3\x97 10^32");
+        is({"f(x)=x^{2}+1", "f(\\frac{1}{3})"}, NumFormat::Digits32, "1.1111111111111111111111111111111");
+        is({"\\sin 1"}, NumFormat::Digits32, "-");
+    }
+    // ---- trace of parametric, polar and implicit curves ------------------------------------------------------------
+    {
+        const double pi = std::acos(-1.0);
+        auto circle = [](double t, double& x, double& y) { x = 2 * std::cos(t); y = 2 * std::sin(t); return true; };
+        TracePoint p = traceParametric(circle, 0, 2 * pi, 1.5, 1.5);
+        ok_("trace parametric: nearest point, slope, curvature", p.ok && std::fabs(p.x - std::sqrt(2.0)) < 1e-6 && std::fabs(p.u - pi / 4) < 1e-6 &&
+                                                                     std::fabs(p.slope + 1) < 1e-4 && std::fabs(p.curvature - 0.5) < 1e-3);
+        TracePoint q = traceImplicit([](double x, double y) { return x * x + y * y - 4; }, 1.5, 1.5);
+        ok_("trace implicit: nearest point, slope, curvature", q.ok && std::fabs(q.x - std::sqrt(2.0)) < 1e-6 && std::fabs(q.y - std::sqrt(2.0)) < 1e-6 &&
+                                                                   std::fabs(q.slope + 1) < 1e-4 && std::fabs(q.curvature - 0.5) < 1e-3);
+        ok_("trace implicit: no curve", !traceImplicit([](double x, double y) { return x * x + y * y + 1; }, 1, 1).ok);
+    }
+    // ---- series tools -------------------------------------------------------------------------------------------------
+    {
+        auto run = [](const char* line, double x = 0.5) {
+            ParamMap pm;
+            Analysis A = analyze({line}, false, pm, 200);
+            Env env;
+            env.funcs = &A.funcs;
+            env.set("x", x);
+            NodeP s = findSeries(A.lines[0].expr);
+            return s ? analyzeSeries(*s, env, 20) : SeriesReport{};
+        };
+        SeriesReport g = run("\\sum_{n=0}^{\\infty}\\frac{1}{2^{n}}");
+        ok_("series: geometric", g.ok && g.partial.size() == 20 && std::abs(g.partial[2] - 1.75) < 1e-12 && std::fabs(g.ratio - 0.5) < 1e-6 &&
+                                     std::fabs(g.root - 0.5) < 1e-6 && g.verdict == "converges absolutely" && !g.power);
+        SeriesReport h = run("\\sum_{n=1}^{\\infty}\\frac{1}{n}");
+        ok_("series: harmonic is inconclusive", h.ok && std::fabs(h.ratio - 1) < 1e-4 && h.verdict == "inconclusive");
+        SeriesReport d = run("\\sum_{n=1}^{\\infty}\\frac{2^{n}}{n^{3}}");
+        ok_("series: divergent", d.ok && std::fabs(d.ratio - 2) < 1e-3 && d.verdict == "diverges");
+        SeriesReport e = run("\\sum_{n=0}^{\\infty}\\frac{x^{n}}{n!}");
+        ok_("radius: exponential", e.power && std::isinf(e.radius) && e.center == 0);
+        SeriesReport s = run("\\sum_{n=0}^{\\infty}\\frac{(-1)^{n}x^{2n+1}}{(2n+1)!}");
+        ok_("radius: sine", s.power && std::isinf(s.radius));
+        SeriesReport l = run("\\sum_{n=1}^{\\infty}\\frac{(x-2)^{n}}{n3^{n}}");
+        ok_("radius: shifted center", l.power && std::fabs(l.center - 2) < 1e-9 && std::fabs(l.radius - 3) < 1e-3);
+        SeriesReport o = run("\\sum_{n=0}^{\\infty}4^{n}x^{2n}");
+        ok_("radius: even powers", o.power && std::fabs(o.radius - 0.5) < 1e-6);
+        SeriesReport z = run("\\sum_{n=0}^{\\infty}n!x^{n}");
+        ok_("radius: zero", z.power && z.radius == 0);
+        SeriesReport f = run("\\sum_{n=1}^{\\infty}\\frac{\\sin(nx)}{n}");
+        ok_("series: not a power series, no false verdict", f.ok && !f.power && f.verdict == "inconclusive");
+    }
     // classification
     {
         std::vector<std::string> src={"y=\\sin(ax)","x^2+y^2=r^2","y\\le x","a=2","(\\cos t,\\sin t)","(1,2)","q=a+1","3+4","\\sin x","f(x)=x","", "2+"}; ParamMap pm;

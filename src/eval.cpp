@@ -213,6 +213,13 @@ cd evalFunc(const Node& n, Env& e) {
         case F_SIGN: return a == cd(0) ? cd(0) : a / std::abs(a);
         case F_GAMMA: return gammaC(a);
         case F_ZETA: return zetaC(a);
+        case F_ERF: return erfC(a);
+        case F_ERFC: return erfcC(a);
+        case F_DIGAMMA: return digammaC(a);
+        case F_LAMBERTW: return lambertW(a, 0);
+        case F_LAMBERTWM: return lambertW(a, -1);
+        case F_ELLIPK: return ellipticK(a);
+        case F_ELLIPE: return ellipticE(a);
         default: break;
     }
     cd b = eval(*n.a[1], e);
@@ -221,6 +228,13 @@ cd evalFunc(const Node& n, Env& e) {
         case F_MIN: return a.real() < b.real() ? a : b;
         case F_MAX: return a.real() > b.real() ? a : b;
         case F_ATAN2: return std::atan2(a.real(), b.real());
+        case F_BETA: return betaC(a, b);
+        case F_BESSELJ: return besselJ(a, b);
+        case F_BESSELY: return besselY(a, b);
+        case F_BESSELI: return besselI(a, b);
+        case F_POLYLOG: return polylogC(a, b);
+        case F_ELLIPF: return ellipticF(a, b);
+        case F_ELLIPEINC: return ellipticEinc(a, b);
     }
     return CNAN;
 }

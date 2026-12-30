@@ -28,7 +28,7 @@ target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/
 target_link_libraries(imgui PUBLIC glfw Vulkan::Vulkan)
 
 # The math engine: LaTeX parser, CPU evaluator, analysis, GLSL generator (no GUI/Vulkan dependency).
-add_library(calc STATIC src/latex.cpp src/anim.cpp src/calculus.cpp src/contour.cpp src/eval.cpp src/lists.cpp src/fit.cpp src/systems.cpp src/drag.cpp src/series.cpp src/flow.cpp src/integrals.cpp src/analyze.cpp src/codegen.cpp src/mathedit.cpp)
+add_library(calc STATIC src/latex.cpp src/anim.cpp src/calculus.cpp src/contour.cpp src/eval.cpp src/lists.cpp src/fit.cpp src/systems.cpp src/drag.cpp src/series.cpp src/flow.cpp src/integrals.cpp src/special.cpp src/exact.cpp src/trace.cpp src/seriestools.cpp src/analyze.cpp src/codegen.cpp src/mathedit.cpp)
 target_include_directories(calc PUBLIC src)
 
 add_executable(graphcalc src/main.cpp src/typeset.cpp src/mathview.cpp)

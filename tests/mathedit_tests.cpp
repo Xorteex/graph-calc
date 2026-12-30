@@ -165,6 +165,9 @@ int main() {
         expect(w, std::string(w) + "(a)", "\\operatorname{" + std::string(w) + "} \\left(a\\right)");
     for (const char* w : {"root", "argmin", "argmax"})
         expect(w, std::string(w) + "(a)", "\\operatorname{" + std::string(w) + "} \\left(a\\right)");
+    for (const char* w : {"erf", "erfc", "digamma", "Beta", "besselj", "bessely", "besseli", "polylog", "lambertw", "lambertwm",
+                          "elliptick", "elliptice", "ellipticf", "ellipticeinc"})
+        expect(w, std::string(w) + "(a)", "\\operatorname{" + std::string(w) + "} \\left(a\\right)");
     expect("oint", "ointa", "\\oint_{a}");
     expect("iint", "iinta", "\\iint_{a}");
     expect("iiint", "iiinta", "\\iiint_{a}");

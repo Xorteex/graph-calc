@@ -31,7 +31,9 @@ const std::set<std::string>& opNames() {
                                             "total", "mean", "length",
                                             "median", "dispersion", "stdev", "range", "approx", "for", "sort", "solve", "maximize", "minimize",
                                               "taylor", "maclaurin", "fourier", "dirderiv", "gradient", "levels",
-                                              "root", "argmin", "argmax"};
+                                              "root", "argmin", "argmax", "erf", "erfc", "digamma", "Beta", "besselj", "bessely",
+                                              "besseli", "polylog", "lambertw", "lambertwm", "elliptick", "elliptice", "ellipticf",
+                                              "ellipticeinc"};
     return s;
 }
 bool italicGreek(const std::string& n) { return n != "pi" && n != "tau" && !n.empty() && std::islower(static_cast<unsigned char>(n[0])); }
@@ -535,6 +537,17 @@ bool Doc::expandWord() {
             return true;
         }
     }
+    // erf + c -> erfc, elliptice + inc -> ellipticeinc
+    if (w > 0 && s.el[w - 1].t == T::Name && s.el[w - 1].latex.rfind("\\operatorname{", 0) == 0) {
+        const std::string cand = s.el[w - 1].disp + word;
+        static const std::set<std::string> longer = {"erfc", "lambertwm", "ellipticeinc"};
+        if (longer.count(cand)) {
+            s.el.erase(s.el.begin() + w, s.el.begin() + i);
+            s.el[w - 1] = mkName(cand, "\\operatorname{" + cand + "}");
+            c.idx = w;
+            return true;
+        }
+    }
     auto replace = [&](Elem e) {
         s.el.erase(s.el.begin() + w, s.el.begin() + i);
         s.el.insert(s.el.begin() + w, std::move(e));
@@ -550,7 +563,9 @@ bool Doc::expandWord() {
     if (key == "infty" || key == "infinity") { replace(mkName("\xe2\x88\x9e", "\\infty")); return true; }
     static const std::set<std::string> ops = {"mod", "sign", "round", "Re", "Im", "arg", "atan2", "total", "mean", "length",
                                             "median", "dispersion", "stdev", "range", "approx", "for", "sort", "solve", "maximize", "minimize",
-                                              "taylor", "maclaurin", "fourier", "dirderiv", "gradient", "levels", "root"};
+                                              "taylor", "maclaurin", "fourier", "dirderiv", "gradient", "levels", "root",
+                                              "erf", "erfc", "digamma", "Beta", "besselj", "bessely", "besseli", "polylog", "lambertw",
+                                              "lambertwm", "elliptick", "elliptice", "ellipticf", "ellipticeinc"};
     if (ops.count(key)) { replace(mkName(key, "\\operatorname{" + key + "}")); return true; }
     if (key == "sum" || key == "prod") {
         Elem e = mkBigOp(key);

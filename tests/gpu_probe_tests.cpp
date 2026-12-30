@@ -337,6 +337,12 @@ int main() {
     test("r^{2}=\\cos(2\\theta)", false, Tier::F32, ps, 1e-4);
     test("r\\sin\\theta=1", false, Tier::F32, ps, 1e-4);
     test("r>\\frac{\\theta}{2}", false, Tier::F32, ps, 1e-4);
+    // ---- root, argmin, argmax on the GPU
+    test("\\operatorname{root}(x^{2}-2,0,2)+x=0", false, Tier::F32, xs, 2e-5);
+    test("\\operatorname{argmin}((x-1)^{2},0,3)+x=0", false, Tier::F32, xs, 2e-3);
+    test("\\operatorname{argmax}(\\sin x,0,3)=x", false, Tier::F32, xs, 2e-3);
+    test("y-\\operatorname{root}(x^{2}-a,0,9)=0", false, Tier::F32, {{0, 0}, {1, 2}, {3, -1}}, 2e-5, {"a=4"});
+    test("\\operatorname{root}(\\frac{1}{x},-1,1)=y", false, Tier::F32, {{0.5, 0.5}}, 2e-5);
     // ---- high-precision tiers ---------------------------------------------------------------------------------------
     if (probe.f64) {
         for (Tier t : {Tier::F64, Tier::DD}) {

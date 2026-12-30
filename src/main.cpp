@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -171,6 +172,14 @@ struct Item {
     bool countSolutions = false;                           // system: plot of the number of solutions against a slider
     std::string countKey;                                  // inputs of the stored plot
     std::vector<float> counts;
+    int numFormat = 0;                                     // value line: calc::NumFormat
+    int formatVersion = -1;                                // document version of `formats`
+    calc::Formatted formats[4];
+    bool series = false;                                   // tools of an infinite series
+    int seriesTerms = 20;
+    double seriesX = 0.5;                                  // x for the terms of a series in x
+    std::string seriesKey;                                 // inputs of `report`
+    calc::SeriesReport report;
 };
 const ImVec4 kColors[] = {{0.78f, 0.27f, 0.25f, 1}, {0.18f, 0.44f, 0.72f, 1}, {0.22f, 0.55f, 0.25f, 1},
                           {0.38f, 0.26f, 0.65f, 1}, {0.98f, 0.49f, 0.0f, 1},  {0.10f, 0.10f, 0.10f, 1}};
@@ -840,6 +849,7 @@ private:
             {"solve", "\\operatorname{solve}(x^{2}=2,x)"}, {"root in an interval", "\\operatorname{root}(x^{2}-2,0,2)"}, {"argmin", "\\operatorname{argmin}((x-1)^{2},0,3)"}, {"slope field", "y'=x-y"}, {"double integral", "\\iint_{x^{2}+y^{2}<1}x^{2}\\,dA"}, {"contour integral", "\\oint_{|z|=1}\\frac{1}{z}\\,dz"},
             {"divergence", "\\nabla\\cdot(x^{2},y^{2})"},
             {"Taylor series", "y=\\operatorname{taylor}(\\sin x,0,n)"}, {"Fourier series", "y=\\operatorname{fourier}(x,\\pi,n)"},
+            {"error function", "y=\\operatorname{erf}(x)"}, {"Bessel J", "y=\\operatorname{besselj}(0,x)"}, {"Lambert W", "y=\\operatorname{lambertw}(x)"},
             {"level curves", "\\operatorname{levels}(x^{2}-y^{2})"}, {"gradient", "\\operatorname{gradient}(x^{2}+y^{2})"},
             {"sum (to infinity)", "\\sum_{n=1}^{\\infty}\\frac{1}{n^2}"}, {"product (to infinity)", "\\prod_{n=1}^{\\infty}\\left(1-\\frac{1}{n^2}\\right)"},
             {"iterate", "\\operatorname{iter}_{w=z}^{20}\\left(w^2+1\\right)"}, {"escape count", "\\operatorname{esc}_{w=0}^{200}\\left(w^2+z\\right)"},
@@ -1029,6 +1039,83 @@ private:
         if (!addLine.empty()) newLine = {i + 1, addLine};  // inserted after the loop over the items
     }
 
+    calc::Env valueEnv() const {
+        calc::Env env;
+        env.complexMode = complexMode;
+        env.funcs = &an.funcs;
+        env.maxTerms = maxTerms;
+        for (auto& kv : params) env.set(kv.first, kv.second.v);
+        return env;
+    }
+
+    // "= value" with a choice of the number format. Only the formats that work for this line are in the list.
+    void valueRow(Item& it, const calc::LineInfo& L) {
+        static const char* names[] = {"Decimal", "Fraction", "Scientific", "32 digits"};
+        // only the chosen format on each change; the others only while the list is open (an animation changes the document often)
+        auto format = [&](int k) { return calc::formatValue(an, L.expr, L.value, static_cast<calc::NumFormat>(k), complexMode, valueEnv()); };
+        if (it.formatVersion != docVersion) {
+            it.formatVersion = docVersion;
+            it.formats[it.numFormat] = format(it.numFormat);
+        }
+        const bool have = it.formats[it.numFormat].ok;
+        const calc::Formatted& f = it.formats[have ? it.numFormat : 0];
+        const std::string text = f.ok ? f.text : calc::fmtValue(L.value, complexMode);
+        ImGui::TextColored(ImVec4(0.15f, 0.15f, 0.15f, 1), "%s %s", f.exact ? "=" : "\xe2\x89\x88", text.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Copy##v")) ImGui::SetClipboardText(text.c_str());
+        ImGui::SetNextItemWidth(110 * uiScale);
+        if (ImGui::BeginCombo("##format", names[have ? it.numFormat : 0])) {
+            for (int k = 0; k < 4; ++k) {
+                const calc::Formatted other = format(k);
+                if (other.ok && ImGui::Selectable(names[k], k == it.numFormat)) {
+                    it.numFormat = k;
+                    it.formats[k] = other;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+
+    void seriesPanel(Item& it, const calc::LineInfo& L) {
+        if (ImGui::Checkbox("Series tools", &it.series)) okey.ver = -1;
+        if (!it.series) return;
+        const calc::NodeP sum = calc::findSeries(L.expr);
+        ImGui::SetNextItemWidth(110 * uiScale);
+        if (ImGui::SliderInt("terms", &it.seriesTerms, 1, 200)) okey.ver = -1;
+        const bool hasX = calc::dependsOn(*sum->a[2], "x");
+        if (hasX) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(80 * uiScale);
+            ImGui::InputDouble("at x", &it.seriesX, 0, 0, "%.6g");
+        }
+        const std::string key = std::to_string(docVersion) + " " + std::to_string(it.seriesTerms) + " " + calc::fmtExact(it.seriesX);
+        if (key != it.seriesKey) {
+            it.seriesKey = key;
+            calc::Env env = valueEnv();
+            env.set("x", it.seriesX);
+            it.report = calc::analyzeSeries(*sum, env, it.seriesTerms);
+        }
+        const calc::SeriesReport& r = it.report;
+        if (!r.ok) { ImGui::TextDisabled("no series tools for these limits"); return; }
+        std::vector<float> values;
+        for (const calc::cd& v : r.partial) values.push_back(static_cast<float>(v.real()));
+        ImGui::Text("partial sum = %s", calc::fmtValue(r.partial.back(), complexMode).c_str());
+        ImGui::PlotLines("##partial", values.data(), static_cast<int>(values.size()), 0, nullptr, FLT_MAX, FLT_MAX,
+                         ImVec2(ImGui::GetContentRegionAvail().x, 60 * uiScale));
+        auto limit = [](double v) {
+            char b[32];
+            if (std::isnan(v)) return std::string("no limit found");
+            if (std::isinf(v)) return std::string("infinity");
+            std::snprintf(b, sizeof b, "%.6g", v);
+            return std::string(b);
+        };
+        ImGui::Text("ratio test: %s", limit(r.ratio).c_str());
+        ImGui::Text("root test: %s", limit(r.root).c_str());
+        ImGui::Text("%s %s", hasX ? "at this x the series" : "the series", r.verdict.c_str());
+        if (r.power) ImGui::Text("center %.6g, radius of convergence %s", r.center, limit(r.radius).c_str());
+        ImGui::TextDisabled("numerical estimates, not a proof");
+    }
+
     // A box for an exact number. The new value applies on Enter or when the box loses focus, not at each key.
     bool exactInput(const char* id, double current, double& out) {
         double v = current;
@@ -1115,8 +1202,8 @@ private:
                 else if (!L->error.empty()) ImGui::TextColored(ImVec4(0.8f, 0.1f, 0.1f, 1), "%s", L->error.c_str());
                 const bool showVal = L->hasValue && (L->type == calc::LT::Value || (L->type == calc::LT::Const && !L->literal));
                 if (showVal) {
-                    ImGui::TextColored(ImVec4(0.15f, 0.15f, 0.15f, 1), "= %s",
-                                       (L->boolean ? calc::fmtBool(L->value) : calc::fmtValue(L->value, complexMode)).c_str());
+                    if (L->boolean) ImGui::TextColored(ImVec4(0.15f, 0.15f, 0.15f, 1), "= %s", calc::fmtBool(L->value).c_str());
+                    else valueRow(it, *L);
                     if (L->truncated) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.8f, 0.5f, 0.0f, 1), "(not converged - raise Max terms)"); }
                 }
                 if (L->type == calc::LT::System && solutions.count(i)) {
@@ -1128,6 +1215,8 @@ private:
                     }
                     if (!complexMode && L->system && !L->system->linear && !L->system->differential && L->name.empty()) solutionCount(it, *L);
                 }
+                if ((L->type == calc::LT::Value || L->type == calc::LT::Curve || L->type == calc::LT::FuncDef) && calc::findSeries(L->expr))
+                    seriesPanel(it, *L);
                 if (L->type == calc::LT::Value && !complexMode && L->expr && L->expr->k == calc::K::Int && ImGui::Checkbox("Shade area", &it.shade)) okey.ver = -1;
                 if (L->type == calc::LT::System && L->system && L->system->differential && ImGui::Checkbox("Phase portrait", &it.portrait)) okey.ver = -1;
                 if (merged.count(static_cast<int>(i))) ImGui::TextDisabled("part of the common region");
@@ -1532,6 +1621,85 @@ private:
         }
     }
 
+    static calc::NodeP replaceNode(const calc::NodeP& n, const calc::NodeP& from, const calc::NodeP& to) {
+        if (n == from) return to;
+        auto copy = std::make_shared<calc::Node>(*n);
+        for (auto& k : copy->a) k = replaceNode(k, from, to);
+        return copy;
+    }
+    // the graph with only the first `terms` terms of its series, dashed
+    void partialOverlay(const Ctx& c, const calc::LineInfo& L, int terms, calc::Env env, Overlay& ov) const {
+        const calc::NodeP sum = calc::findSeries(L.expr);
+        if (!sum) return;
+        const std::string var = L.type == calc::LT::Curve ? "x" : L.fparams[0];
+        try {
+            const double first = std::ceil(calc::eval(*sum->a[0], env).real());
+            auto finite = std::make_shared<calc::Node>(*sum);
+            finite->a[1] = calc::mk(calc::K::Num, {}, "", first + terms - 1);
+            const calc::NodeP f = replaceNode(L.expr, sum, finite);
+            std::vector<ImVec2> strip;
+            for (int px = 0; px <= static_cast<int>(c.W); px += 2) {
+                env.set(var, c.cx + (px - c.W / 2) * c.s);
+                const double y = calc::realValue(calc::eval(*f, env));
+                const ImVec2 p = toScreen(c, c.cx + (px - c.W / 2) * c.s, y);
+                if (std::isfinite(y) && std::fabs(p.y) < 1e5) strip.push_back(p);
+                else strip.clear();
+                if (strip.size() == 5) {  // 8 px drawn, 6 px empty
+                    ov.guides.push_back(strip);
+                    strip.clear();
+                    px += 6;
+                }
+            }
+        } catch (const std::exception&) {}
+    }
+
+    // a parametric, polar or implicit curve below the mouse; true if it is nearer than `best` pixels
+    bool traceOther(const Ctx& c, const calc::LineInfo& L, const Item& item, calc::Env& env, double mx, double my, double& best,
+                    calc::TracePoint& out, std::string& parameter) {
+        bool found = false;
+        auto take = [&](const calc::TracePoint& t) {
+            if (!t.ok) return false;
+            const double away = std::hypot(t.x - mx, t.y - my) / c.s;
+            if (!(away < best)) return false;
+            best = away;
+            out = t;
+            return found = true;
+        };
+        auto value = [&](const calc::NodeP& f) {
+            try { return calc::realValue(calc::eval(*f, env)); } catch (const std::exception&) { return std::nan(""); }
+        };
+        if (L.type == calc::LT::Polar || (L.type == calc::LT::Parametric && L.tuple.size() == 2)) {
+            const bool polar = L.type == calc::LT::Polar;
+            const auto point = [&](double u, double& x, double& y) {
+                env.set(polar ? "theta" : "t", u);
+                if (polar) {
+                    const double r = value(L.expr);
+                    x = r * std::cos(u);
+                    y = r * std::sin(u);
+                } else {
+                    x = value(L.tuple[0]);
+                    y = value(L.tuple[1]);
+                }
+                return std::isfinite(x) && std::isfinite(y);
+            };
+            const calc::TracePoint t = calc::traceParametric(point, item.tmin, item.tmax, mx, my);
+            if (take(t)) parameter = polar ? "theta" : "t";
+        } else if (L.type == calc::LT::Implicit) {
+            std::vector<calc::Edge> edges = L.edges;
+            if (edges.empty() && L.lhs) edges.push_back(calc::Edge{calc::mk(calc::K::Sub, {L.lhs, L.rhs}), nullptr, false});
+            for (const calc::Edge& e : edges) {
+                const calc::TracePoint t = calc::traceImplicit([&](double x, double y) { env.set("x", x); env.set("y", y); return value(e.f); }, mx, my);
+                if (!t.ok) continue;
+                env.set("x", t.x);
+                env.set("y", t.y);
+                bool applies = true;
+                try { applies = !e.cond || calc::evalCondition(*e.cond, env); } catch (const std::exception&) { applies = false; }
+                if (applies && take(t)) parameter.clear();
+            }
+        }
+        return found;
+    }
+
     // the graph below the mouse: point, slope and curvature
     void drawMouseTrace(const Ctx& c, ImDrawList* dl) {
         const ImGuiIO& io = ImGui::GetIO();
@@ -1541,13 +1709,28 @@ private:
         env.maxTerms = maxTerms;
         for (auto& kv : params) env.set(kv.first, kv.second.v);
         const double x = c.cx + (io.MousePos.x - c.W / 2) * c.s;
-        double best = 14.0 * uiScale, by = 0, slope = 0, bend = 0;
+        double best = 14.0 * uiScale, px = x, by = 0, slope = 0, bend = 0;
         ImU32 col = 0;
+        const double my = c.cy - (io.MousePos.y - c.H / 2) * c.s;
+        std::string parameter;
+        double u = 0;
         for (size_t i = 0; i < an.lines.size(); ++i) {
             const calc::LineInfo& L = an.lines[i];
             const size_t o = ownerOf(i);
             const bool graph = L.type == calc::LT::Curve || (L.type == calc::LT::FuncDef && L.fparams.size() == 1);
-            if (!graph || o >= items.size() || !items[o].visible) continue;
+            if (o >= items.size() || !items[o].visible) continue;
+            if (!graph) {
+                calc::TracePoint t;
+                if (traceOther(c, L, items[o], env, x, my, best, t, parameter)) {
+                    px = t.x;
+                    by = t.y;
+                    u = t.u;
+                    slope = t.slope;
+                    bend = t.curvature;
+                    col = ImGui::GetColorU32(items[o].color);
+                }
+                continue;
+            }
             const std::string var = L.type == calc::LT::Curve ? "x" : L.fparams[0];
             const std::function<double(double)> f = [&](double at) {
                 env.set(var, at);
@@ -1556,19 +1739,31 @@ private:
             const double y = f(x), away = std::fabs(toScreen(c, x, y).y - io.MousePos.y);
             if (!std::isfinite(y) || !(away < best)) continue;
             best = away;
+            px = x;
             by = y;
+            parameter.clear();
             const double h = std::max(c.s * 1e-2, 1e-6 * (1 + std::fabs(x)));
             slope = (f(x + h) - f(x - h)) / (2 * h);
             bend = calc::curvature(f, x);
             col = ImGui::GetColorU32(items[o].color);
         }
         if (!col) return;
-        const ImVec2 p = toScreen(c, x, by);
+        const ImVec2 p = toScreen(c, px, by);
         dl->AddCircleFilled(p, 5.5f, col);
         dl->AddCircle(p, 5.5f, IM_COL32(255, 255, 255, 220), 0, 1.5f);
-        char b[160];
-        std::snprintf(b, sizeof b, "(%.5g, %.5g)  slope %.4g  curvature %.4g", x, by, slope, bend);
-        const ImVec2 at(p.x + 10, p.y + 10), size = ImGui::CalcTextSize(b);
+        auto clean = [&](double v) { return std::fabs(v) < 1e-4 * c.s ? 0.0 : v; };  // far below one pixel
+        px = clean(px);
+        by = clean(by);
+        u = clean(u);
+        char b[200];
+        int n = std::snprintf(b, sizeof b, "(%.5g, %.5g)  ", px, by);
+        if (std::fabs(slope) < 1e6) n += std::snprintf(b + n, sizeof b - n, "slope %.4g", slope);
+        else n += std::snprintf(b + n, sizeof b - n, "vertical");
+        n += std::snprintf(b + n, sizeof b - n, "  curvature %.4g", bend);
+        if (!parameter.empty()) std::snprintf(b + n, sizeof b - n, "  %s = %.4g", parameter.c_str(), u);
+        ImVec2 at(p.x + 10, p.y + 10);
+        const ImVec2 size = ImGui::CalcTextSize(b);
+        at.x = std::min(at.x, static_cast<float>(c.W) - size.x - 8);  // stay in the window
         dl->AddRectFilled(ImVec2(at.x - 4, at.y - 2), ImVec2(at.x + size.x + 4, at.y + size.y + 2), IM_COL32(255, 255, 255, 225), 4.0f);
         dl->AddText(at, IM_COL32(30, 30, 30, 255), b);
     }
@@ -1710,6 +1905,7 @@ private:
                         strip.push_back(sp); prevY = sp.y; havePrev = true;
                     }
                     if (strip.size() > 1) ov.strips.push_back(strip);
+                    if (items[o].series && L.owner < 0) partialOverlay(c, L, items[o].seriesTerms, env, ov);
                 } else if (!complexMode && L.type == calc::LT::Implicit && (L.rel == "<" || L.rel == ">" || !L.edges.empty())) {
                     // strict inequality: dashed boundary (solid for <=, >=, =). Marching squares on the screen grid, dashes by arc length.
                     // a single strict relation, or the strict boundaries of a system (each only where it bounds the region)

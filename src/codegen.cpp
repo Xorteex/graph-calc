@@ -576,8 +576,8 @@ private:
             case K::Func: return func(n, sc);
             case K::Call: return call(n, sc);
             case K::Sum: case K::Prod: case K::Iter: case K::Esc: case K::Int: return loop(n, sc);
+            case K::Search: return search(n, sc);
             case K::Piece: return piece(n, sc);
-            case K::Search: throw GenError("root, argmin and argmax run on the CPU only (they work in value lines and y=f(x) graphs)");
             case K::Limit: throw GenError("limits are evaluated on the CPU only (they work in value lines, not in plots)");
             default: throw GenError("this kind of expression cannot be drawn");
         }
@@ -603,6 +603,7 @@ private:
         std::vector<std::string> a;
         for (auto& c : n.a) a.push_back(ex(*c, sc));
         std::string name = funcName(n.id);
+        if (cpuOnlyFunc(n.id)) throw GenError("'" + name + "' runs on the CPU only");
         auto call1 = [&](const std::string& f, const std::string& x) { need(f, name); return op(f) + "(" + x + ")"; };
         switch (n.id) {
             case F_SEC: need("cos", name); return op("div") + "(" + cnst(1, 0) + ", " + op("cos") + "(" + a[0] + "))";
@@ -728,6 +729,77 @@ private:
         protos.push_back(sig + ";");
         defs += h.str();
         return fname + "(" + callArgs + ")";
+    }
+
+    // root, argmin, argmax in float32: 128 samples, then bisection or a three-part search (the CPU uses 1000 samples)
+    std::string search(const Node& n, std::vector<Sc>& sc) {
+        need("search", "root, argmin and argmax");
+        std::set<std::string> fv;
+        freeVars(n, {}, fv);
+        std::vector<Sc> cap;
+        for (const std::string& name : fv)
+            for (auto it = sc.rbegin(); it != sc.rend(); ++it)
+                if (it->name == name) { cap.push_back(*it); break; }
+        const std::string id = std::to_string(loopId++), fname = "search_" + id, x = "v_" + san(n.name) + "_" + id;
+        std::string params, args, inner;
+        for (size_t i = 0; i < cap.size(); ++i) {
+            params += (i ? ", " : "") + zt + " " + cap[i].glsl;
+            args += (i ? ", " : "") + cap[i].glsl;
+            inner += cap[i].glsl + ", ";
+        }
+        std::vector<Sc> outer = cap;
+        const std::string a0 = ex(*n.a[0], outer), a1 = ex(*n.a[1], outer);
+        std::vector<Sc> bodySc = cap;
+        bodySc.push_back({n.name, x, true});
+        const std::string body = ex(*n.a[2], bodySc);
+        const int kind = static_cast<int>(n.num);
+        const std::string at = fname + "_f(" + inner;  // the body at one point
+        std::ostringstream h;
+        const std::string fsig = "float " + fname + "_f(" + params + (cap.empty() ? "" : ", ") + "float x_)";
+        h << fsig << " { " << zt << " " << x << " = " << op("fromf") << "(x_); return " << op("f") << "(" << body << "); }\n";
+        const std::string sig = zt + " " + fname + "(" + params + ")";
+        h << sig << " {\n"
+          << "  float a_ = " << op("f") << "(" << a0 << "); float b_ = " << op("f") << "(" << a1 << ");\n"
+          << "  if (!(abs(a_) < 1.0e30 && abs(b_) < 1.0e30)) return " << op("nan") << "();\n"
+          << "  if (a_ > b_) { float t_ = a_; a_ = b_; b_ = t_; }\n"
+          << "  float step_ = (b_ - a_) / 128.0;\n";
+        if (kind == 0) {  // the smallest root: the first sign change that is not a pole or a jump
+            h << "  float px_ = a_; float pv_ = " << at << "a_);\n"
+              << "  if (pv_ == 0.0) return " << op("fromf") << "(a_);\n"
+              << "  for (int i_ = 1; i_ <= 128; ++i_) {\n"
+              << "    float x_ = a_ + step_ * float(i_); float v_ = " << at << "x_);\n"
+              << "    if (v_ == 0.0) return " << op("fromf") << "(x_);\n"
+              << "    if ((v_ < 0.0 && pv_ > 0.0) || (v_ > 0.0 && pv_ < 0.0)) {\n"
+              << "      float lo_ = px_; float hi_ = x_; float fl_ = pv_;\n"
+              << "      for (int k_ = 0; k_ < 24; ++k_) {\n"
+              << "        float m_ = 0.5 * (lo_ + hi_); float fm_ = " << at << "m_);\n"
+              << "        if ((fm_ < 0.0) != (fl_ < 0.0)) hi_ = m_; else { lo_ = m_; fl_ = fm_; }\n"
+              << "      }\n"
+              << "      float r_ = 0.5 * (lo_ + hi_);\n"
+              << "      if (abs(" << at << "r_)) <= 1.0e-3 * (1.0 + min(abs(v_), abs(pv_)))) return " << op("fromf") << "(r_);\n"
+              << "    }\n"
+              << "    px_ = x_; pv_ = v_;\n"
+              << "  }\n  return " << op("nan") << "();\n}\n";
+        } else {
+            const std::string sign = kind == 1 ? "" : "-";
+            h << "  float best_ = 3.0e38; float bx_ = a_; bool found_ = false;\n"
+              << "  for (int i_ = 0; i_ <= 128; ++i_) {\n"
+              << "    float x_ = a_ + step_ * float(i_); float v_ = " << sign << at << "x_);\n"
+              << "    if (v_ < best_) { best_ = v_; bx_ = x_; found_ = true; }\n"
+              << "  }\n"
+              << "  if (!found_) return " << op("nan") << "();\n"
+              << "  float lo_ = max(bx_ - step_, a_); float hi_ = min(bx_ + step_, b_);\n"
+              << "  for (int k_ = 0; k_ < 30; ++k_) {\n"
+              << "    float c_ = lo_ + (hi_ - lo_) / 3.0; float d_ = hi_ - (hi_ - lo_) / 3.0;\n"
+              << "    if (" << sign << at << "c_) < " << sign << at << "d_)) hi_ = d_; else lo_ = c_;\n"
+              << "  }\n"
+              << "  float r_ = 0.5 * (lo_ + hi_);\n"
+              << "  return " << op("fromf") << "(" << sign << at << "r_) < best_ ? r_ : bx_);\n}\n";
+        }
+        protos.push_back(fsig + ";");
+        protos.push_back(sig + ";");
+        defs += h.str();
+        return fname + "(" + args + ")";
     }
 
     // ---------------------------------------------------------------------------------------

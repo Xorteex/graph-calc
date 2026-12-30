@@ -61,12 +61,14 @@ Next items: series tools, more special functions.
 - [x] Automatic marks: zeros, extrema, inflection points, intersections. Click to copy coordinates.
 - [x] Automatic marks for asymptotes (vertical, horizontal, slant) with **Key points**.
 - [x] Trace a graph with the mouse. Show `(x, f(x))`, slope and curvature.
-  Open: parametric, polar and implicit curves.
+  Parametric, polar and implicit curves work also.
 - [x] Functions `\operatorname{root}`, `\operatorname{argmin}` and `\operatorname{argmax}` on an interval.
-  Open: GPU plots.
-- [ ] Series tools: partial sums, ratio and root tests, radius of convergence.
-- [ ] More special functions: erf, Bessel, Beta, digamma, polylog, Lambert W, elliptic integrals (CPU first).
-- [ ] Number formats: exact fractions, scientific notation, more digits (double-double).
+  They run in GPU plots at float32. Open: more samples for narrow details.
+- [x] Series tools: partial sums, ratio and root tests, radius of convergence.
+- [x] Special functions on the CPU: erf, Bessel, Beta, digamma, polylog, Lambert W, elliptic integrals.
+  Open: GPU code, derivatives of digamma, Beta and elliptic integrals.
+- [x] Number formats: exact fractions, scientific notation, 32 digits (double-double).
+  Open: 32 digits for functions such as `sin`.
 
 ---
 

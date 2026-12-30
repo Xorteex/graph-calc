@@ -134,6 +134,17 @@ NodeP diffFunc(const Node& n, const std::string& v, Ctx& c) {
         }
         case F_GAMMA: case F_ZETA: fail(std::string("the derivative of ") + (n.id == F_GAMMA ? "\\Gamma" : "\\zeta") + " is not supported yet");
         case F_ARG: fail("the derivative of arg is not supported");
+        case F_BESSELJ: case F_BESSELI: case F_BESSELY: case F_POLYLOG: {  // the first argument is the order
+            const NodeP &order = n.a[0], &x = n.a[1];
+            if (dependsOn(*order, v)) fail("cannot differentiate with respect to the order");
+            NodeP dx = diffN(x, v, c);
+            if (isNum(dx, 0)) return num(0);
+            if (n.id == F_POLYLOG) return mul(div(fn(F_POLYLOG, {sub(order, num(1)), x}), x), dx);
+            NodeP lo = fn(n.id, {sub(order, num(1)), x}), hi = fn(n.id, {add(order, num(1)), x});
+            return mul(mul(num(0.5), n.id == F_BESSELI ? add(lo, hi) : sub(lo, hi)), dx);
+        }
+        case F_DIGAMMA: case F_BETA: case F_ELLIPK: case F_ELLIPE: case F_ELLIPF: case F_ELLIPEINC:
+            fail(std::string("the derivative of ") + funcName(n.id) + " is not supported yet");
         default: break;
     }
     NodeP du = diffN(u, v, c);
@@ -165,6 +176,14 @@ NodeP diffFunc(const Node& n, const std::string& v, Ctx& c) {
         case F_LOG: outer = div(num(1), mul(u, num(std::log(10.0)))); break;
         case F_SQRT: outer = div(num(1), mul(num(2), f1(F_SQRT, u))); break;
         case F_ABS: outer = f1(F_SIGN, u); break;
+        case F_ERF: case F_ERFC: {
+            outer = mul(num(2.0 / std::sqrt(std::acos(-1.0))), f1(F_EXP, neg(sq(u))));
+            if (n.id == F_ERFC) outer = neg(outer);
+            break;
+        }
+        case F_LAMBERTW: case F_LAMBERTWM:  // 1 / (u + e^W), which is also right at u = 0
+            outer = div(num(1), add(u, f1(F_EXP, f1(n.id, u))));
+            break;
         default: fail(std::string("cannot differentiate ") + funcName(n.id));
     }
     return mul(outer, du);

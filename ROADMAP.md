@@ -53,6 +53,10 @@ vk-fractals/
 │  ├─ flow.cpp              solution curves, levels, asymptotes                                    ~55
 │  ├─ integrals.cpp         integrals over regions and closed paths                        ~200
 │  ├─ drag.cpp              draggable points                                                 ~170
+│  ├─ special.cpp           erf, digamma, Beta, Bessel, polylog, Lambert W, elliptic     ~260
+│  ├─ exact.cpp             number formats: fraction, scientific, 32 digits                  ~330
+│  ├─ trace.cpp             mouse trace of parametric, polar and implicit curves             ~100
+│  ├─ seriestools.cpp       partial sums, ratio and root tests, radius                       ~170
 │  ├─ fit.cpp               regression and value tables                                      ~130
 │  ├─ cases.hpp             rewrites \begin{cases} for the parser and the editor                ~55
 │  ├─ analyze.cpp           line types, constants, sliders, values                           ~340
@@ -68,7 +72,7 @@ vk-fractals/
    └─ gpu_probe_tests.cpp   compares GPU results with CPU results
 ```
 CMake libraries:
-- `calc` = latex, anim, calculus, contour, eval, lists, fit, systems, drag, series, flow, integrals, analyze, codegen, mathedit (no user interface, no Vulkan).
+- `calc` = latex, anim, calculus, contour, eval, lists, fit, systems, drag, series, flow, integrals, special, exact, trace, seriestools, analyze, codegen, mathedit (no user interface, no Vulkan).
 - `graphcalc` = main, typeset, mathview, with imgui, glfw, Vulkan and shaderc.
 
 ## 4. File details
@@ -92,6 +96,8 @@ CMake libraries:
   `equilibriumKind`, `SystemInfo`.
 - Integrals and key points: `evalRegionIntegral`, `evalPathIntegral`, `keyPoints`.
 - Search: `K::Search` (`root`, `argmin`, `argmax`). Graph tools: `asymptotes`, `curvature`.
+- Special functions: `erfC`, `digammaC`, `betaC`, `besselJ`, `polylogC`, `lambertW`, `ellipticK`, `cpuOnlyFunc`.
+- Analysis tools: `formatValue`, `traceParametric`, `traceImplicit`, `findSeries`, `analyzeSeries`.
 - Series and flows: `expandSeries`, `replaceSeries`, `traceFlow`, `levelValues`.
 - Regions: `intersectRegions`, `solveSystem`, `cornerPoints`, `polarPeriod`. Tables: `fitCurve`, `tableLatex`, `literalTable`.
 - GLSL: `enum Tier{F32,F64,DD}`, `GenRequest`, `GenResult`, `generate()`, `vertexShaderSource()`.
@@ -207,6 +213,12 @@ CMake libraries:
   (`VK_ICD_FILENAMES=.../lvp_icd.json`). It compares GPU and CPU results with `GenRequest::probe`.
   It also examines pixels of inequality systems.
 
+### New analysis files
+- `special.cpp`: CPU only. `analyze.cpp` rejects these functions in lines that the GPU draws.
+- `exact.cpp`: calculates the tree again with rationals or double-doubles. A decimal `Num` node keeps its text in `name`.
+- `trace.cpp`: finds the nearest curve point. `main.cpp` `traceOther` calls it.
+- `seriestools.cpp`: uses logarithms of the terms, so factorials do not overflow.
+
 ## 5. Task → where to look
 
 | Task | Open |
@@ -225,7 +237,10 @@ CMake libraries:
 | Slope fields, gradient, level curves, area | flow.cpp, main.cpp `flowOverlay`, `gradientOverlay`, `levelOverlay`, `areaOverlay` |
 | `iint`, `iiint`, `oint`, `nabla` | latex.cpp, integrals.cpp, mathedit.cpp, mathview.cpp |
 | Key points, asymptotes | flow.cpp `keyPoints`, `asymptotes`, main.cpp `keyOverlay` |
-| Mouse trace | main.cpp `drawMouseTrace` |
+| Mouse trace | main.cpp `drawMouseTrace`, `traceOther`, trace.cpp |
+| Special functions | special.cpp, eval.cpp `evalFunc` |
+| Number formats | exact.cpp, main.cpp `valueRow` |
+| Series tools | seriestools.cpp, main.cpp `seriesPanel`, `partialOverlay` |
 | `root`, `argmin`, `argmax` | latex.cpp `tool`, eval.cpp `evalSearch` |
 | Add a math function | latex.cpp, calc.hpp `enum F`, eval.cpp `evalFunc`, codegen.cpp `Gen::func`, mathedit.cpp |
 | New syntax or parse error | latex.cpp `Parser` |
@@ -264,7 +279,7 @@ CMake libraries:
 - Do not use `near` or `far` as names. `windows.h` defines them as empty macros.
 
 ## 7. Known problems
-The last Linux checks were successful: all tests, 927 GPU comparisons (lavapipe) and 62 example shaders.
+The last Linux checks were successful: `calc_tests`, `mathedit_tests` and 977 GPU comparisons (lavapipe).
 The user interface ran on Linux (Xvfb). The Windows build was not examined.
 
 1. Variable exponents (`z^n` with a loop variable) do not work at float64 or double-double. They work at float32.
@@ -274,9 +289,10 @@ The user interface ran on Linux (Xvfb). The Windows build was not examined.
    - Derivatives of Γ, ζ, arg, `iter`, `esc` and limits do not work.
    - Indefinite integrals do not work. Write `\int_0^x`.
    - GPU integrals need finite limits and smooth functions.
+   - Special functions do not run on the GPU.
    - Some difficult integrals show "not converged".
-   - `root`, `argmin` and `argmax` use 1000 samples. They can miss narrow details. They do not run on the GPU.
-   - The asymptote search can miss a very weak growth. The mouse trace works only on `y=f(x)` graphs.
+   - `root`, `argmin` and `argmax` use 1000 samples. They can miss narrow details. The GPU uses 128 samples.
+   - The asymptote search can miss a very weak growth. Series tools can give "no limit found" for irregular terms.
 4. Lists do not work in functions, sums or integrals.
    The GPU draws a maximum of 16 relations.
    **Corners** does not find a corner inside one boundary.

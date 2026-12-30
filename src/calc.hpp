@@ -28,7 +28,10 @@ enum class K { Num, Var, Neg, Add, Sub, Mul, Div, Pow, Func, Call, Sum, Prod, It
 enum F {
     F_SIN, F_COS, F_TAN, F_SEC, F_CSC, F_COT, F_ASIN, F_ACOS, F_ATAN, F_SINH, F_COSH, F_TANH,
     F_ASINH, F_ACOSH, F_ATANH, F_EXP, F_LN, F_LOG, F_SQRT, F_ABS, F_RE, F_IM, F_ARG, F_CONJ,
-    F_FLOOR, F_CEIL, F_ROUND, F_SIGN, F_GAMMA, F_ZETA, F_MOD, F_MIN, F_MAX, F_ATAN2, F_COUNT
+    F_FLOOR, F_CEIL, F_ROUND, F_SIGN, F_GAMMA, F_ZETA, F_MOD, F_MIN, F_MAX, F_ATAN2,
+    // CPU only from here (special.cpp)
+    F_ERF, F_ERFC, F_DIGAMMA, F_BETA, F_BESSELJ, F_BESSELY, F_BESSELI, F_POLYLOG, F_LAMBERTW, F_LAMBERTWM,
+    F_ELLIPK, F_ELLIPE, F_ELLIPF, F_ELLIPEINC, F_COUNT
 };
 int funcId(const std::string& name);  // -1 if unknown
 const char* funcName(int id);
@@ -107,6 +110,21 @@ double realValue(cd v);            // v as a real number; NaN if it has an imagi
 bool evalCondition(const Node& n, Env& env);  // Rel / And / Or / Not; compares real parts, NaN is false
 cd gammaC(cd z);
 cd zetaC(cd s);
+// ---- special functions (special.cpp) ----
+cd erfC(cd z);
+cd erfcC(cd z);
+cd digammaC(cd z);
+cd betaC(cd a, cd b);
+cd besselJ(cd n, cd z);
+cd besselY(cd n, cd z);
+cd besselI(cd n, cd z);
+cd polylogC(cd s, cd z);
+cd lambertW(cd z, int branch);
+cd ellipticK(cd m);  // the parameter is m = k^2
+cd ellipticE(cd m);
+cd ellipticF(cd phi, cd m);
+cd ellipticEinc(cd phi, cd m);
+bool cpuOnlyFunc(int id);  // no GPU code yet
 std::vector<double> zetaCoeffs(int n);  // (d_k - d_n)/d_n, Borwein
 std::string fmtValue(cd v, bool complexMode);
 std::string fmtExact(double v);  // shortest text that reads back as the same number; never scientific notation
@@ -250,6 +268,33 @@ struct Asymptote { bool vertical; double m, b; };  // vertical: x = b.  Else y =
 // Vertical asymptotes between x0 and x1, then horizontal and slant ones towards -infinity and +infinity.
 std::vector<Asymptote> asymptotes(const std::function<double(double)>& f, double x0, double x1);
 double curvature(const std::function<double(double)>& f, double x);  // signed, of y = f(x)
+
+// ---- number formats (exact.cpp) ----
+enum class NumFormat { Decimal, Fraction, Scientific, Digits32 };
+struct Formatted {
+    bool ok = false;     // false: this format is not available for this line
+    bool exact = true;   // false: a fraction or root that only matches the digits
+    std::string text;
+};
+Formatted formatValue(const Analysis& a, const NodeP& expr, cd value, NumFormat format, bool complexMode, const Env& env);
+
+// ---- trace of curves (trace.cpp) ----
+struct TracePoint { bool ok = false; double x = 0, y = 0, u = 0, slope = 0, curvature = 0; };
+TracePoint traceParametric(const std::function<bool(double, double&, double&)>& p, double u0, double u1, double mx, double my);
+TracePoint traceImplicit(const std::function<double(double, double)>& f, double mx, double my);  // f = 0; curvature >= 0
+
+// ---- series tools (seriestools.cpp) ----
+struct SeriesReport {
+    bool ok = false;
+    std::string variable, verdict;
+    double first = 0;
+    std::vector<cd> partial;          // S_first, S_first+1, ...
+    double ratio = 0, root = 0;       // limits of the two tests; NaN if there is none
+    bool power = false;               // a power series in x
+    double center = 0, radius = 0;    // radius can be infinity
+};
+NodeP findSeries(const NodeP& n);  // the first sum with an upper limit of infinity; null if there is none
+SeriesReport analyzeSeries(const Node& sum, Env env, int count);
 
 // ---- draggable points (drag.cpp) ----
 struct Drag {

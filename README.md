@@ -293,8 +293,12 @@ Click a mark to copy it.
 **Key points** also shows asymptotes as dashed lines with their equations.
 
 ## Mouse trace
-Move the pointer near a `y=f(x)` graph. A label shows the point, the slope and the curvature.
-Clear **Mouse trace** to hide the label.
+Move the pointer near a curve. A label shows the point, the slope and the curvature.
+
+- The trace works on `y=f(x)` graphs and on parametric, polar and implicit curves.
+- For parametric and polar curves, the label also shows `t` or `theta`.
+- For implicit curves, the curvature has no sign.
+- Clear **Mouse trace** to hide the label.
 
 ## Roots and extrema in an interval
 | Input | Result |
@@ -305,7 +309,47 @@ Clear **Mouse trace** to hide the label.
 
 - The variable is `x`. The limits must be finite.
 - Without a result, the value is "undefined".
-- These functions work in value lines and in `y=f(x)` graphs.
+- These functions work in value lines, graphs, implicit curves and complex pictures.
+- The GPU uses float32 and 128 samples. It can miss details that the CPU finds with 1000 samples.
+- These functions do not work at float64 or double-double zoom.
+
+## Number formats
+A value line has a list of formats. The list shows only the formats that work for that line.
+
+| Format | Result |
+|---|---|
+| Decimal | 12 digits |
+| Fraction | an exact fraction. The sign `≈` shows a fraction or root that only matches the digits. |
+| Scientific | for example `1.23456 × 10^5` |
+| 32 digits | double-double calculation |
+
+- The last format and exact fractions support `+ - * /`, integer powers, `n!`, finite sums and products, `\sqrt` and your functions.
+- A fraction must fit in 64-bit integers. A fraction supports `\sqrt` only for exact squares.
+
+## Series tools
+Select **Series tools** below a line with a sum to infinity.
+
+- The panel shows the partial sum, a plot of the partial sums, and the ratio and root tests.
+- For a power series in `x`, it also shows the center and the radius of convergence.
+- On a graph, a dashed curve shows the partial sum with the selected number of terms.
+- The results are numerical estimates. They are not a proof.
+
+## Special functions
+
+| Input | Function |
+|---|---|
+| `\operatorname{erf}(x)`, `\operatorname{erfc}(x)` | error functions |
+| `\operatorname{digamma}(x)`, `\operatorname{Beta}(a,b)` | digamma and Beta |
+| `\operatorname{besselj}(n,x)`, `\operatorname{bessely}(n,x)`, `\operatorname{besseli}(n,x)` | Bessel functions |
+| `\operatorname{polylog}(s,z)` | polylogarithm |
+| `\operatorname{lambertw}(x)`, `\operatorname{lambertwm}(x)` | Lambert W, branches 0 and -1 |
+| `\operatorname{elliptick}(m)`, `\operatorname{elliptice}(m)` | complete elliptic integrals |
+| `\operatorname{ellipticf}(\phi,m)`, `\operatorname{ellipticeinc}(\phi,m)` | incomplete elliptic integrals |
+
+- The parameter is `m = k^2`.
+- These functions run on the CPU. They work in value lines and `y=f(x)` graphs, not in implicit curves or complex pictures.
+- Bessel functions of a complex argument need `|z| ≤ 30`. `bessely` needs a positive real argument.
+- `polylog` is undefined for very large `|z|`. The limit is approximately 90 to 240.
 
 ## Solve
 

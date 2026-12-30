@@ -51,6 +51,22 @@ void conjuncts(const NodeP& n, std::vector<NodeP>& out) {
         conjuncts(n->a[1], out);
     } else out.push_back(n);
 }
+// the name of a function without GPU code that `n` uses, also through user functions; "" if there is none
+std::string cpuOnlyName(const Node& n, const std::map<std::string, UserFunc>& funcs, int depth = 0) {
+    if (n.k == K::Func && cpuOnlyFunc(n.id)) return funcName(n.id);
+    if (n.k == K::Call && depth < 20) {
+        auto it = funcs.find(n.name);
+        if (it != funcs.end()) {
+            std::string s = cpuOnlyName(*it->second.body, funcs, depth + 1);
+            if (!s.empty()) return s;
+        }
+    }
+    for (auto& c : n.a) {
+        std::string s = cpuOnlyName(*c, funcs, depth);
+        if (!s.empty()) return s;
+    }
+    return "";
+}
 bool isLiteral(const Node& n, double& v) {
     if (n.k == K::Num && !std::isinf(n.num)) { v = n.num; return true; }
     if (n.k == K::Neg && isLiteral(*n.a[0], v)) { v = -v; return true; }
@@ -793,6 +809,24 @@ Analysis analyze(const std::vector<std::string>& src, bool cm, ParamMap& params,
         A.lines[i].type = LT::Family;
         A.lines[i].familySize = static_cast<int>(members.size());
         for (auto& m : members) A.lines.push_back(std::move(m));
+    }
+    // lines that the GPU draws cannot use CPU-only functions; one such line would stop the whole shader
+    for (size_t i = 0; i < A.lines.size(); ++i) {
+        LineInfo& L = A.lines[i];
+        const bool field = cm && (L.type == LT::Field || (L.type == LT::FuncDef && L.fparams.size() == 1));
+        if (!field && L.type != LT::Implicit) continue;
+        std::string name;
+        for (const NodeP& e : {field ? L.expr : L.lhs, L.rhs, L.region})
+            if (name.empty() && e) name = cpuOnlyName(*e, A.funcs);
+        if (name.empty()) continue;
+        const std::string message = "'" + name + "' works in y=f(x) graphs and values, not in " + (field ? "complex pictures" : "implicit curves") + " yet";
+        if (L.owner >= 0) {
+            A.lines[L.owner].error = message;
+            L.type = LT::Empty;
+        } else {
+            L.type = LT::Error;
+            L.error = message;
+        }
     }
     return A;
 }

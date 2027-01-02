@@ -2,6 +2,12 @@
 #define _USE_MATH_DEFINES  // M_PI / M_E on MSVC (must come before any standard header)
 #endif
 #include "calc.hpp"
+#include "examples.hpp"
+#include "graphfile.hpp"
+#include "settings.hpp"
+#include "snippets.hpp"
+#include <fstream>
+#include "uilogic.hpp"
 #include <cstdio>
 #include <cmath>
 using namespace calc;
@@ -980,6 +986,152 @@ int main(){
         ok_("radius: zero", z.power && z.radius == 0);
         SeriesReport f = run("\\sum_{n=1}^{\\infty}\\frac{\\sin(nx)}{n}");
         ok_("series: not a power series, no false verdict", f.ok && !f.power && f.verdict == "inconclusive");
+    }
+    // zeros, poles, residues, winding numbers
+    {
+        auto ok_ = [&](const char* what, bool ok) { printf("%s %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; };
+        const double pi = std::acos(-1.0);
+        auto has = [](const std::vector<Singularity>& v, cd at, int order) {
+            for (auto& q : v)
+                if (std::abs(q.at - at) < 1e-11 && q.order == order) return true;
+            return false;
+        };
+        bool all = false;
+        auto find = [&](const ComplexFn& f) { return findZerosPoles(f, -4, -3, 4, 3, 120, 90, 5.0, all); };
+        const cd I(0, 1);
+        auto a = find([&](cd z) { return (z * z - 1.0) / (z * z + I); });
+        const double h = std::sqrt(0.5);
+        ok_("two zeros and two poles of (z^2-1)/(z^2+i)", all && a.size() == 4 && has(a, 1, 1) && has(a, -1, 1) && has(a, cd(h, -h), -1) && has(a, cd(-h, h), -1));
+        auto b = find([](cd z) { return std::pow(z - 0.5, 3) / ((z + 1.0) * (z + 1.0)); });
+        ok_("multiplicity: a triple zero and a double pole", b.size() == 2 && has(b, 0.5, 3) && has(b, -1, -2));
+        auto c = find([](cd z) { return std::sin(z); });
+        ok_("sin z has three zeros in view", c.size() == 3 && has(c, 0, 1) && has(c, pi, 1) && has(c, -pi, 1));
+        ok_("no false points for exp z, sqrt z or an essential singularity",
+            find([](cd z) { return std::exp(z); }).empty() && find([](cd z) { return std::sqrt(z); }).empty() && find([](cd z) { return std::exp(1.0 / z); }).empty());
+        cd r;
+        ok_("residue of a simple pole", residueAt([](cd z) { return 1.0 / (z * z + 1.0); }, I, r) && std::abs(r - cd(0, -0.5)) < 1e-10);
+        ok_("residue of a pole of order 3", residueAt([](cd z) { return std::exp(z) / (z * z * z); }, 0, r) && std::abs(r - 0.5) < 1e-9);
+        int n = 0;
+        auto circle = [](double t) { return cd(2 * std::cos(t), 2 * std::sin(t)); };
+        ok_("winding number", windingNumber([](cd z) { return z * z * (z - 1.0) / (z - 5.0); }, circle, n) && n == 3 &&
+                                  !windingNumber([](cd z) { return z - 2.0; }, circle, n));
+        check("\\operatorname{residue}\\left(\\frac{1}{z^{2}+1},i\\right)", true, 0, -0.5, 1e-10);
+        check("\\operatorname{residue}\\left(\\frac{e^{z}}{z^{a}},0\\right)", true, 0.5, 0, 1e-9, 100, {{"a", 3}});
+        {
+            ParamMap pm;
+            Analysis A = analyze({"\\oint_{|z|=2}\\frac{1}{z^{2}+1}\\,dz", "\\operatorname{residue}\\left(\\frac1z,0\\right)"}, true, pm, 100);
+            Env env;
+            env.complexMode = true;
+            env.funcs = &A.funcs;
+            const NodeP path = findPath(A.lines[0].expr);
+            ok_("a contour integral gives its path", path && std::abs(pathPoint(*path, env, pi / 2) - cd(0, 2)) < 1e-12 && !findPath(A.lines[1].expr) && pm.empty());
+            ok_("a residue opens in Complex mode", graphfile::needsComplexMode({"\\operatorname{residue}\\left(\\frac{1}{w},0\\right)"}));
+        }
+    }
+    // graph files
+    {
+        namespace fs = std::filesystem;
+        using graphfile::Graph;
+        auto ok_ = [&](const char* what, bool ok) { printf("%s %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; };
+        Graph g;
+        g.mode = 1;
+        g.hasSettings = g.hasView = true;
+        g.settings.grid = false; g.settings.maxTerms = 77;
+        g.view = {-0.743643887037151, 1.5e-18, 0.13182590420533, -2e-19, 1e-20};
+        g.parameters["a"] = {2.5, -3, 7, 1.5, 1};
+        graphfile::Line l;
+        l.latex = "y=a\\sin x"; l.hasColor = true; l.color = {0.78f, 0.27f, 0.25f}; l.width = 4; l.visible = false; l.keyPoints = true;
+        l.zerosPoles = true; l.contour = false; l.point = true; l.pointValue = 1.25; l.pointMode = 2; l.series = true; l.seriesTerms = 50; l.tmax = 12.5; l.autoRange = false; l.numberFormat = 3;
+        g.lines = {l, graphfile::Line{}, graphfile::Line{}};
+        g.lines[2].latex = "x=1";
+        const std::string text = graphfile::toJson(g);
+        Graph h;
+        std::string err;
+        const bool read = graphfile::fromJson(text, h, err);
+        ok_("graph: the form is [ {mode, graph_settings, parameters, \"1\", \"2\"} ]",
+            text.rfind("[\n{\n  \"mode\": \"complex\",\n  \"graph_settings\": {", 0) == 0 && text.find("\"parameters\": {\n    \"a\": {\"value\": 2.5, \"range\": {\"min\": -3, \"max\": 7}, \"mode\": \"pingpong\", \"time\": 1.5}") != std::string::npos &&
+                text.find("\"1\": {\n    \"latex\": \"y=a\\\\sin x\",\n    \"color\": [0.78, 0.27, 0.25],\n    \"width\": 4,") != std::string::npos && text.find("\"3\"") == std::string::npos);
+        ok_("graph: text and back", read && graphfile::toJson(h) == text && h.mode == 1 && h.lines.size() == 2 && h.view.xLow == 1.5e-18 && h.view.span == 1e-20 &&
+                                        h.parameters["a"].max == 7 && h.lines[0].color[0] == 0.78f && !h.lines[0].visible && h.lines[0].pointMode == 2 && h.lines[0].zerosPoles && !h.lines[0].contour);
+        ok_("graph: lines follow their numbers, not the file order",
+            graphfile::fromJson("[{\"10\":{\"latex\":\"c\"},\"2\":{\"latex\":\"b\"},\"1\":{\"latex\":\"a\"},\"note\":{}}]", h, err) && h.lines.size() == 3 &&
+                h.lines[0].latex == "a" && h.lines[2].latex == "c" && h.mode == -1 && !h.hasSettings && !h.hasView && !h.lines[0].hasColor);
+        ok_("graph: the old array of strings loads", graphfile::fromJson("[\"a=2\", \"y=a\\\\sin x\"]", h, err) && h.lines.size() == 2 && h.mode == -1 && h.lines[1].latex == "y=a\\sin x");
+        ok_("graph: wrong types keep the default, numbers have limits",
+            graphfile::fromJson("[{\"mode\": 7, \"1\": {\"latex\": \"x\", \"width\": 999, \"visible\": \"no\", \"color\": [2, -1], \"fit\": -3}, "
+                                "\"parameters\": {\"b\": {\"value\": 5, \"range\": {\"min\": 9, \"max\": 1}}}}]", h, err) &&
+                h.mode == -1 && h.lines[0].width == 8 && h.lines[0].visible && !h.lines[0].hasColor && h.lines[0].fit == 0 &&
+                h.parameters["b"].min < h.parameters["b"].max);
+        bool rejected = true;
+        for (const char* bad : {"", "{}", "[1]", "[\"a\",]", "[\"a\"", "[\"a\"] x", "[\"\\sin x\"]", "[\"\\frac{1}{2}\"]", "[{\"1\": {}}]", "[{\"1\": 3}]",
+                                "[{\"1\": {\"latex\": \"\\theta\"}}]", "[{}, {}]", "[{}, \"a\"]"}) {
+            Graph keep;
+            keep.mode = 0;
+            std::string why;
+            const bool good = !graphfile::fromJson(bad, keep, why) && !why.empty() && keep.mode == 0 && keep.lines.empty();
+            if (!good) printf("     accepted: %s\n", bad);
+            rejected = rejected && good;
+        }
+        ok_("graph: a bad file is rejected with a reason", rejected);
+        Graph many;
+        many.lines.assign(501, l);
+        ok_("graph: at most 500 lines", !graphfile::fromJson(graphfile::toJson(many), h, err));
+        for (const Example& e : examples())
+            if (graphfile::needsComplexMode(e.lines) != e.complexMode) { printf("FAIL mode of the example %s\n", e.name.c_str()); fails++; }
+        const fs::path dir = fs::temp_directory_path() / "graphcalc-graph-test";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        const fs::path file = dir / "new" / "g.json";
+        ok_("graph: save makes the folder and load reads it", graphfile::save(file, g, err) && graphfile::load(file, h, err) && graphfile::toJson(h) == text);
+        ok_("graph: a missing file and a folder give an error", !graphfile::load(dir / "none.json", h, err) && !graphfile::load(dir, h, err));
+        ok_("graph: extension", graphfile::withExtension("a") == fs::path("a.json") && graphfile::withExtension("a.txt") == fs::path("a.txt"));
+        fs::remove_all(dir, ec);
+    }
+    // settings file
+    {
+        namespace fs = std::filesystem;
+        using settings::Settings;
+        auto ok_ = [&](const char* what, bool ok) { printf("%s %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; };
+        Settings a;
+        a.dark = true; a.scale = 1.3f; a.panelWidth = 512.5f; a.complexMode = false; a.maxTerms = 12345; a.windowWidth = 1000; a.grid = false;
+        Settings b;
+        ok_("settings: text and back", settings::fromJson(settings::toJson(a), b) && a == b && a != Settings{});
+        Settings c;
+        ok_("settings: unknown and nested keys are ignored", settings::fromJson("{\"new\": {\"x\": [1, \"}\"]}, \"dark\": true}", c) && c.dark);
+        Settings d;
+        ok_("settings: wrong types keep the default, numbers have limits",
+            settings::fromJson("{\"dark\": 1, \"scale\": 99, \"panelWidth\": \"wide\", \"maxTerms\": -5, \"windowWidth\": 1e300, \"zoomSmoothing\": 1e999}", d) &&
+                !d.dark && d.scale == 2.0f && d.panelWidth == 430.0f && d.maxTerms == 10 && d.windowWidth == 16384 && d.zoomSmoothing == 10.0f);
+        bool rejected = true;
+        for (const char* bad : {"", "not json", "{\"dark\": tru", "{\"dark\": true", "[1]", "{\"dark\": true} x"}) {
+            Settings e;
+            rejected = rejected && !settings::fromJson(bad, e) && e == Settings{};
+        }
+        ok_("settings: a damaged file gives the defaults", rejected);
+        const fs::path dir = fs::temp_directory_path() / "graphcalc-settings-test", file = dir / "sub" / "settings.json";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        ok_("settings: no file gives the defaults", settings::load(file) == Settings{});
+        ok_("settings: save makes the folder and load reads it", settings::save(file, a) && settings::load(file) == a);
+        b.dark = false;
+        ok_("settings: save replaces the old file and leaves no temporary file",
+            settings::save(file, b) && settings::load(file) == b && std::distance(fs::directory_iterator(dir / "sub"), fs::directory_iterator{}) == 1);
+        std::ofstream(dir / "plain") << "x";
+        ok_("settings: a folder that cannot be made is not a crash", !settings::save(dir / "plain" / "settings.json", a));
+        fs::remove_all(dir, ec);
+    }
+    // user interface rules
+    {
+        auto ok_ = [&](const char* what, bool ok) { printf("%s %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; };
+        ok_("search: all words, any case", uilogic::matches("INT double", "double integral") && uilogic::matches("", "x") &&
+                                              !uilogic::matches("triple", "double integral"));
+        ok_("scale limits", uilogic::clampScale(0.1f) == uilogic::MIN_SCALE && uilogic::clampScale(9) == uilogic::MAX_SCALE && uilogic::clampScale(1.25f) == 1.25f);
+        ok_("panel limits", uilogic::clampPanel(10, 1440) == 300 && uilogic::clampPanel(5000, 1000) == 700 && uilogic::clampPanel(500, 200) == 300);
+        for (const Snippet& s : SNIPPETS) {
+            bool good = true;
+            try { Context ctx; parseLine(s.latex, ctx); } catch (const std::exception&) { good = false; }
+            if (!good) { printf("FAIL snippet %s\n", s.name); fails++; }
+        }
     }
     // classification
     {

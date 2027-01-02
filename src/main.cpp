@@ -17,6 +17,12 @@
 #include "imgui_impl_vulkan.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include "typeset.hpp"
+#include "filedialog.hpp"
+#include "graphfile.hpp"
+#include "settings.hpp"
+#include "snippets.hpp"
+#include "uilogic.hpp"
+#include "widgets.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -28,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -175,6 +182,8 @@ struct Item {
     int numFormat = 0;                                     // value line: calc::NumFormat
     int formatVersion = -1;                                // document version of `formats`
     calc::Formatted formats[4];
+    bool zerosPoles = false;                               // complex field: mark zeros and poles
+    bool contour = true;                                   // path integral: draw the path
     bool series = false;                                   // tools of an infinite series
     int seriesTerms = 20;
     double seriesX = 0.5;                                  // x for the terms of a series in x
@@ -189,6 +198,9 @@ struct Options {
     std::vector<std::string> exprs;
     bool hasRe = false, hasIm = false, hasSpan = false;
     bool polarGrid = false, commonRegion = false, corners = false, intersections = false, keyPoints = false;
+    settings::Settings saved;                 // from the settings file; command-line options change it
+    std::filesystem::path settingsFile;
+    std::string openFile;                     // a graph to load at start
     DD re, im;
     double span = 0;
 };
@@ -221,8 +233,27 @@ private:
     int wake = 3;
     bool animating = false;
     double frameMs = 0;
-    float uiScale = 1.0f;
+    float uiScale = 1.0f;                                  // monitorScale * userScale
+    float monitorScale = 1.0f, userScale = 1.0f, loadedScale = 0.0f;
+    float panelW = uilogic::DEFAULT_PANEL;                 // width of the side panel, unscaled
+    bool dark = false;
     bool showSidebar = true;
+    enum class Menu { None, Insert, Examples };
+    Menu wanted = Menu::None;                              // a picker to open in this frame
+    char search[96] = "";
+    bool focusSearch = false;
+    int returnFocus = -1;                                  // math box to focus again when the picker closes
+    double scaleChanged = 0, lastMiddleY = 0;
+    bool scaling = false;
+    int windowWidth = 1440, windowHeight = 840;
+    std::optional<settings::Settings> lastSaved;
+    ui::FileDialog files;
+    std::filesystem::path graphFile;                       // Save writes here; empty until the first Save or Import
+    std::filesystem::path graphFolder = graphfile::userFolder();
+    std::string savedGraph;                                // the graph as the file has it, to see unsaved changes
+    bool takeSnapshot = false;                             // set savedGraph after the next analysis
+    std::string notice;                                    // result of the last file action, in the bottom bar
+    std::string shownTitle;
 
     // ---- document ---------------------------------------------------------------------------
     bool complexMode = false;
@@ -241,6 +272,10 @@ private:
     struct Solved { int version = -1; bool infinite = false; std::vector<std::array<double, 2>> points; };
     std::map<std::pair<size_t, size_t>, Solved> solved;    // by line pair; a system uses (line, line)
     bool stale = false;                                    // old solutions are on screen while the view moves
+    struct Search { int version = -1; double box[4] = {}; bool complete = true; std::vector<calc::Singularity> points; };
+    std::map<size_t, Search> searches;                     // zeros and poles by line; slow, so kept while the view moves
+    std::map<size_t, std::pair<int, std::string>> contourText;  // by item: document version, what is inside the path
+    std::map<size_t, std::string> singularText;            // by item: the list of zeros and poles
     std::map<size_t, std::string> solutions;               // by item: the answer of a system of equations
     bool docDirty = true;
     double lastEdit = -1;
@@ -268,6 +303,8 @@ private:
     struct Overlay {
         std::vector<std::vector<ImVec2>> strips, guides;  // guides: tangent and normal lines
         std::vector<ImVec2> dots;
+        struct Point { ImVec2 at; int order; std::string text; };  // a zero (order > 0) or a pole of a complex function
+        std::vector<Point> singular;
         std::string label;  // coordinates of the traced point
         std::vector<std::pair<ImVec2, std::string>> marks;  // corner points, solutions
         std::vector<ImVec2> trail;                          // root locus
@@ -324,8 +361,11 @@ private:
         if (!glfwInit()) throw std::runtime_error("glfwInit failed");
         if (!glfwVulkanSupported()) throw std::runtime_error("Vulkan not supported (install GPU drivers)");
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-        window = glfwCreateWindow(1440, 840, "Vulkan Graphing Calculator", nullptr, nullptr);
+        window = glfwCreateWindow(opts.saved.windowWidth, opts.saved.windowHeight, "Vulkan Graphing Calculator", nullptr, nullptr);
         if (!window) throw std::runtime_error("glfwCreateWindow failed");
+        if (opts.saved.maximized) glfwMaximizeWindow(window);
+        windowWidth = opts.saved.windowWidth;
+        windowHeight = opts.saved.windowHeight;
         glfwSetWindowUserPointer(window, this);
         glfwSetFramebufferSizeCallback(window, [](GLFWwindow* w, int, int) { self(w)->framebufferResized = true; self(w)->wake = 3; });
         glfwSetWindowRefreshCallback(window, [](GLFWwindow* w) { self(w)->wake = 3; });
@@ -335,6 +375,11 @@ private:
             if (a->mouseTrace || a->uiMouse() || glfwGetMouseButton(w, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) a->wake = 3;
         });
         glfwSetMouseButtonCallback(window, [](GLFWwindow* w, int, int, int) { self(w)->wake = 3; });
+        // a file dropped on the window opens the Import window for it, so nothing is replaced without a click
+        glfwSetDropCallback(window, [](GLFWwindow* w, int count, const char** paths) {
+            if (count > 0) self(w)->askFile(ui::FileDialog::Mode::Import, std::filesystem::u8path(paths[0]));
+            self(w)->wake = 4;
+        });
         glfwSetCharCallback(window, [](GLFWwindow* w, unsigned int) { self(w)->wake = 3; });
         glfwSetScrollCallback(window, [](GLFWwindow* w, double, double dy) {
             App* a = self(w);
@@ -344,7 +389,7 @@ private:
         glfwSetKeyCallback(window, [](GLFWwindow* w, int key, int, int action, int) {
             App* a = self(w);
             a->wake = 3;
-            if (action == GLFW_PRESS && !a->uiKeys()) a->onKey(key);
+            if (action == GLFW_PRESS && !a->uiKeys() && !(glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS)) a->onKey(key);
         });
     }
     void onKey(int key) {
@@ -455,6 +500,14 @@ private:
         double mx = cx * scExtent.width / std::max(ww, 1), my = cy * scExtent.height / std::max(wh, 1);
         double h = fbH(), sc = span / h;
         bool lmb = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+        const bool control = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+        const bool middle = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+        if (!middle) scaling = false;
+        else if (!scaling && control) { scaling = true; lastMiddleY = cy; }
+        else if (scaling && cy != lastMiddleY) {  // up is larger
+            changeScale(userScale + static_cast<float>(lastMiddleY - cy) * 0.005f);
+            lastMiddleY = cy;
+        }
         movePoints(mx, my, lmb);
         if (!lmb || heldLine >= 0) dragging = false;
         else if (!dragging && !uiMouse()) dragging = true;
@@ -474,7 +527,7 @@ private:
             if (std::fabs(zoomLogRemaining) < 1e-9) zoomLogRemaining = 0;
         }
         bool moving = false;
-        if (!uiKeys()) {
+        if (!uiKeys() && !control) {
             auto down = [&](int k) { return glfwGetKey(window, k) == GLFW_PRESS; };
             bool shift = down(GLFW_KEY_LEFT_SHIFT) || down(GLFW_KEY_RIGHT_SHIFT);
             double sp = span * dt * (shift ? 2.0 : 0.6);
@@ -563,6 +616,8 @@ private:
     }
 
     void loadExample(const Example& e) {
+        graphFile.clear();  // Ctrl+S must not write an example over your file
+        notice.clear();
         paramAnim.clear();
         complexMode = e.complexMode;
         items.clear();
@@ -571,6 +626,7 @@ private:
         camX = DD{e.cx, 0}; camY = DD{e.cy, 0};
         span = e.span;
         zoomLogRemaining = 0;
+        takeSnapshot = true;
         docDirty = true;
         lastEdit = -1;
     }
@@ -579,7 +635,13 @@ private:
         if (!opts.example.empty())
             for (auto& e : examples())
                 if (e.name.find(opts.example) != std::string::npos) { ex = &e; break; }
-        if (!ex && opts.exprs.empty()) ex = &examples()[0];
+        if (!ex && opts.exprs.empty()) {  // the first start in the saved mode
+            const bool complexStart = opts.mode.empty() ? opts.saved.complexMode : opts.mode == "complex";
+            const char* name = complexStart ? "Mandelbrot" : "Sine with sliders";
+            ex = &examples()[0];
+            for (auto& e : examples())
+                if (e.name.find(name) != std::string::npos) { ex = &e; break; }
+        }
         if (ex) loadExample(*ex);
         if (!opts.exprs.empty()) {
             items.clear();
@@ -587,12 +649,15 @@ private:
         }
         for (auto& it : items) it.keys = opts.keyPoints;
         if (opts.mode == "real") setMode(false);
-        polarGrid = opts.polarGrid; intersect = opts.commonRegion; showCorners = opts.corners; showIntersections = opts.intersections;
+        polarGrid = polarGrid || opts.polarGrid; intersect = intersect || opts.commonRegion;
+        showCorners = showCorners || opts.corners; showIntersections = showIntersections || opts.intersections;
         if (opts.mode == "complex") { if (!complexMode) { complexMode = true; resetView(); } }
         if (opts.hasRe) camX = opts.re;
         if (opts.hasIm) camY = opts.im;
         if (opts.hasSpan) span = opts.span;
         if (opts.tier == "f32") forceTier = 0; else if (opts.tier == "f64") forceTier = 1; else if (opts.tier == "dd") forceTier = 2;
+        if (!opts.openFile.empty()) readGraph(opts.openFile, false);
+        else takeSnapshot = true;
         docDirty = true;
         lastEdit = -1;
     }
@@ -679,6 +744,10 @@ private:
             supports[2] = calc::generate(makeRequest(calc::Tier::DD)).error.empty();
         }
         clampSpan();
+        if (takeSnapshot) {
+            savedGraph = graphText();
+            takeSnapshot = false;
+        }
         docDirty = false;
         wake = std::max(wake, 3);
     }
@@ -753,34 +822,280 @@ private:
     }
 
     // ============================================================================ imgui =======
-    void initImGui() {
-        IMGUI_CHECKVERSION();
-        ImGui::CreateContext();
+    // ---- settings -----------------------------------------------------------------------------
+    void applySettings(const settings::Settings& s) {  // all but the mode and the window, which need more work
+        dark = s.dark;
+        showSidebar = s.sidePanel;
+        showSource = s.latexSource;
+        userScale = s.scale;
+        panelW = s.panelWidth;
+        zoomSmooth = s.zoomSmoothing;
+        showGrid = s.grid;
+        showAxes = s.axes;
+        polarGrid = s.polarGrid;
+        mouseTrace = s.mouseTrace;
+        intersect = s.commonRegion;
+        showCorners = s.corners;
+        showIntersections = s.intersections;
+        maxTerms = s.maxTerms;
+    }
+    settings::Settings currentSettings() const {
+        settings::Settings s;
+        s.dark = dark;
+        s.sidePanel = showSidebar;
+        s.latexSource = showSource;
+        s.scale = userScale;
+        s.panelWidth = panelW;
+        s.zoomSmoothing = zoomSmooth;
+        s.complexMode = complexMode;
+        s.grid = showGrid;
+        s.axes = showAxes;
+        s.polarGrid = polarGrid;
+        s.mouseTrace = mouseTrace;
+        s.commonRegion = intersect;
+        s.corners = showCorners;
+        s.intersections = showIntersections;
+        s.maxTerms = maxTerms;
+        s.windowWidth = windowWidth;
+        s.windowHeight = windowHeight;
+        s.maximized = window && glfwGetWindowAttrib(window, GLFW_MAXIMIZED);
+        return s;
+    }
+    // Writes the file only when something changed. Called before the program waits for input, and at exit.
+    void saveSettings() {
+        if (!imguiReady || opts.settingsFile.empty()) return;
+        // the size to restore is the size of the normal window, not of a maximized or minimized one
+        if (!glfwGetWindowAttrib(window, GLFW_MAXIMIZED) && !glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
+            int w, h;
+            glfwGetWindowSize(window, &w, &h);
+            if (w >= 640 && h >= 480) { windowWidth = w; windowHeight = h; }
+        }
+        const settings::Settings now = currentSettings();
+        if (lastSaved && *lastSaved == now) return;
+        lastSaved = now;  // also after a failure: do not try again on each frame
+        if (!settings::save(opts.settingsFile, now))
+            std::fprintf(stderr, "cannot write the settings file %s\n", opts.settingsFile.string().c_str());
+    }
+    void defaultSettings() {
+        const settings::Settings s;
+        const float scale = userScale;
+        applySettings(s);
+        userScale = scale;
+        changeScale(s.scale);  // loads the fonts again
+        setTheme();
+        docDirty = true;       // Max terms and the common region
+        if (window) glfwRestoreWindow(window), glfwSetWindowSize(window, s.windowWidth, s.windowHeight);
+    }
+
+    // ---- graph files --------------------------------------------------------------------------
+    // all that a graph file keeps
+    graphfile::Graph currentGraph() const {
+        graphfile::Graph g;
+        g.mode = complexMode ? 1 : 0;
+        g.hasSettings = g.hasView = true;
+        g.settings = {showGrid, showAxes, polarGrid, mouseTrace, intersect, showCorners, showIntersections, maxTerms};
+        g.view = {camX.hi, camX.lo, camY.hi, camY.lo, span};
+        for (auto& kv : params) {
+            bool slider = kv.second.autoCreated;
+            for (auto& L : an.lines)
+                if (L.type == calc::LT::Const && L.literal && L.name == kv.first) slider = true;
+            if (!slider) continue;  // its value comes from its line
+            graphfile::Parameter p;
+            p.value = kv.second.v.real();
+            p.min = kv.second.lo;
+            p.max = kv.second.hi;
+            auto a = paramAnim.find(kv.first);
+            if (a != paramAnim.end()) { p.mode = a->second.mode; p.time = a->second.seconds; }
+            g.parameters[kv.first] = p;
+        }
+        for (const Item& it : items) {
+            if (it.text.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+            graphfile::Line l;
+            l.latex = it.text;
+            l.hasColor = true;
+            l.color = {it.color.x, it.color.y, it.color.z};
+            l.width = it.thick; l.visible = it.visible;
+            l.style = it.style; l.palette = it.palette; l.frequency = it.freq; l.hue = it.shift;
+            l.tmin = it.tmin; l.tmax = it.tmax; l.autoRange = it.autoRange;
+            l.zerosPoles = it.zerosPoles; l.contour = it.contour;
+            l.point = it.trace; l.tangent = it.tangent; l.normal = it.normal;
+            l.pointValue = it.traceAnim.value; l.pointMode = it.traceAnim.mode; l.pointTime = it.traceAnim.seconds;
+            l.connect = it.connect; l.table = it.table; l.tableStart = it.tableStart; l.tableStep = it.tableStep;
+            l.fit = it.fit; l.numberFormat = it.numFormat;
+            l.keyPoints = it.keys; l.shadeArea = it.shade; l.phasePortrait = it.portrait; l.countSolutions = it.countSolutions;
+            l.series = it.series; l.seriesTerms = it.seriesTerms; l.seriesX = it.seriesX;
+            g.lines.push_back(l);
+        }
+        return g;
+    }
+    static Item itemFrom(const graphfile::Line& l, size_t index) {
+        Item it;
+        it.text = l.latex;
+        it.color = l.hasColor ? ImVec4(l.color[0], l.color[1], l.color[2], 1.0f) : kColors[index % 6];
+        it.thick = l.width; it.visible = l.visible;
+        it.style = l.style; it.palette = l.palette; it.freq = l.frequency; it.shift = l.hue;
+        it.tmin = l.tmin; it.tmax = l.tmax; it.autoRange = l.autoRange;
+        it.zerosPoles = l.zerosPoles; it.contour = l.contour;
+        it.trace = l.point; it.tangent = l.tangent; it.normal = l.normal;
+        it.traceAnim.value = l.pointValue; it.traceAnim.mode = l.pointMode; it.traceAnim.seconds = l.pointTime;
+        it.connect = l.connect; it.table = l.table; it.tableStart = l.tableStart; it.tableStep = l.tableStep;
+        it.fit = l.fit; it.numFormat = l.numberFormat;
+        it.keys = l.keyPoints; it.shade = l.shadeArea; it.portrait = l.phasePortrait; it.countSolutions = l.countSolutions;
+        it.series = l.series; it.seriesTerms = l.seriesTerms; it.seriesX = l.seriesX;
+        return it;
+    }
+    // for the "unsaved" mark: a move of the view or of a traced point is not a change of the graph
+    std::string graphText() const {
+        graphfile::Graph g = currentGraph();
+        g.hasView = false;
+        for (auto& l : g.lines) l.pointValue = 0;
+        return graphfile::toJson(g);
+    }
+    bool unsaved() const { return !takeSnapshot && graphText() != savedGraph; }
+
+    // both return "" on success, else the reason; the caller decides whether the file window shows it
+    std::string writeGraph(const std::filesystem::path& file, bool becomesCurrent) {
+        std::string error;
+        if (!graphfile::save(file, currentGraph(), error)) {
+            notice = "not saved: " + error;
+            return error;
+        }
+        if (becomesCurrent) {
+            graphFile = file;
+            savedGraph = graphText();
+        }
+        notice = (becomesCurrent ? "saved " : "exported ") + file.filename().u8string();
+        return "";
+    }
+    std::string readGraph(const std::filesystem::path& file, bool append) {
+        graphfile::Graph g;
+        std::string error;
+        if (!graphfile::load(file, g, error)) {
+            notice = "not imported: " + error;
+            return error;
+        }
+        std::vector<std::string> latex;
+        for (auto& l : g.lines) latex.push_back(l.latex);
+        const bool complex = g.mode >= 0 ? g.mode == 1 : latex.empty() ? complexMode : graphfile::needsComplexMode(latex);
+        if (!append) {
+            items.clear();
+            params.clear();
+            paramAnim.clear();
+        } else {  // blank lines make no sense between two graphs
+            items.erase(std::remove_if(items.begin(), items.end(), [](const Item& it) { return it.text.find_first_not_of(" \t\r\n") == std::string::npos; }), items.end());
+        }
+        if (complex != complexMode) setMode(complex);
+        else if (!append) resetView();
+        for (auto& l : g.lines) items.push_back(itemFrom(l, items.size()));
+        if (items.empty()) addItem();
+        // sliders before the analysis: it keeps their values and ranges. Present sliders win when lines are added.
+        for (auto& kv : g.parameters) {
+            if (append && params.count(kv.first)) continue;
+            calc::ParamState& p = params[kv.first];
+            p.v = kv.second.value;
+            p.lo = kv.second.min;
+            p.hi = kv.second.max;
+            p.autoCreated = true;
+            paramAnim[kv.first].mode = kv.second.mode;
+            paramAnim[kv.first].seconds = kv.second.time;
+            paramAnim[kv.first].value = kv.second.value;
+        }
+        if (!append) {
+            if (g.hasSettings) {
+                const graphfile::GraphSettings& s = g.settings;
+                showGrid = s.grid; showAxes = s.axes; polarGrid = s.polarGrid; mouseTrace = s.mouseTrace;
+                intersect = s.commonRegion; showCorners = s.corners; showIntersections = s.intersections; maxTerms = s.maxTerms;
+            }
+            if (g.hasView) {
+                camX = DD{g.view.x, g.view.xLow};
+                camY = DD{g.view.y, g.view.yLow};
+                span = g.view.span;  // the analysis limits it to what this computer can show
+            }
+            graphFile = file;
+            takeSnapshot = true;  // after the analysis, which completes the ranges
+        }
+        activeItem = 0;
+        focusItem = returnFocus = heldLine = -1;
+        zoomLogRemaining = 0;
+        okey.ver = -1;
+        notice = "imported " + file.filename().u8string();
+        docDirty = true;
+        lastEdit = -1;
+        wake = std::max(wake, 4);
+        return "";
+    }
+    void askFile(ui::FileDialog::Mode mode, const std::filesystem::path& file = {}) {
+        if (focusItem >= 0) returnFocus = -1;
+        focusItem = -1;  // the window gets the keys
+        const std::filesystem::path& from = file.empty() ? graphFile : file;
+        std::string name = from.filename().u8string();
+        if (name.empty() && mode != ui::FileDialog::Mode::Import) name = "graph.json";
+        files.open(mode, from.empty() ? graphFolder : from.parent_path(), name);
+        wake = std::max(wake, 4);
+    }
+    void saveGraph() {  // without a question when the file is known
+        if (graphFile.empty()) askFile(ui::FileDialog::Mode::Save);
+        else writeGraph(graphFile, true);
+        wake = std::max(wake, 3);
+    }
+    void fileDialog() {
+        std::filesystem::path file;
+        if (!files.draw(uiScale, toolbarHeight(), unsaved(), file)) return;
+        graphFolder = file.parent_path();
+        const std::string error = files.mode() == ui::FileDialog::Mode::Import
+                                      ? readGraph(file, files.append())
+                                      : writeGraph(file, files.mode() == ui::FileDialog::Mode::Save);
+        if (!error.empty()) files.fail(error);
+        wake = std::max(wake, 4);
+    }
+    void showTitle() {
+        const std::string title = "Vulkan Graphing Calculator" +
+                                  (graphFile.empty() ? std::string() : " - " + graphFile.filename().u8string() + (unsaved() ? " *" : ""));
+        if (title != shownTitle) glfwSetWindowTitle(window, (shownTitle = title).c_str());
+    }
+
+    float toolbarHeight() const { return imguiReady ? ImGui::GetFrameHeight() + 14.0f * uiScale : 0.0f; }
+    float panelPixels() const { return showSidebar ? panelW * uiScale : 0.0f; }
+    void setTheme() {
+        ui::applyStyle(dark, uiScale);
+        okey.ver = -1;
+        wake = std::max(wake, 3);
+    }
+    void changeScale(float s) {
+        s = uilogic::clampScale(s);
+        if (s == userScale) return;
+        userScale = s;
+        scaleChanged = glfwGetTime();
+        wake = std::max(wake, 3);
+    }
+    // Fonts are loaded again at the new size, so text stays sharp. Call between frames only.
+    void applyScale() {
+        if (userScale == loadedScale || scaling || glfwGetTime() - scaleChanged < 0.15) {
+            if (userScale != loadedScale) wake = std::max(wake, 2);
+            return;
+        }
+        vkDeviceWaitIdle(device);
+        ImGui_ImplVulkan_DestroyFontsTexture();
+        loadFonts();
+        ImGui_ImplVulkan_CreateFontsTexture();
+    }
+    void loadFonts() {
         ImGuiIO& io = ImGui::GetIO();
-        io.IniFilename = nullptr;
-        ImGui::StyleColorsLight();
-        ImGuiStyle& st = ImGui::GetStyle();
-        st.WindowRounding = 0; st.FrameRounding = 4; st.WindowBorderSize = 0; st.GrabRounding = 4;
-        st.ItemSpacing = ImVec2(8, 6); st.FramePadding = ImVec2(8, 4);
-        ImVec4* col = st.Colors;
-        col[ImGuiCol_WindowBg] = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
-        col[ImGuiCol_Text] = ImVec4(0.13f, 0.14f, 0.16f, 1.0f);
-        col[ImGuiCol_FrameBg] = ImVec4(0.95f, 0.96f, 0.97f, 1.0f);
-        col[ImGuiCol_Button] = ImVec4(0.90f, 0.93f, 0.98f, 1.0f);
-        col[ImGuiCol_ButtonHovered] = ImVec4(0.80f, 0.87f, 0.97f, 1.0f);
-        col[ImGuiCol_Separator] = ImVec4(0.88f, 0.89f, 0.91f, 1.0f);
-        col[ImGuiCol_CheckMark] = ImVec4(0.18f, 0.44f, 0.72f, 1.0f);
-        col[ImGuiCol_SliderGrab] = ImVec4(0.18f, 0.44f, 0.72f, 1.0f);
-        float xs = 1, ys = 1;
-        glfwGetWindowContentScale(window, &xs, &ys);
-        uiScale = std::max(xs, 1.0f);
-        st.ScaleAllSizes(uiScale);
+        loadedScale = userScale;
+        uiScale = monitorScale * userScale;
+        setTheme();
+        io.Fonts->Clear();
+        io.FontDefault = nullptr;
+        io.FontGlobalScale = 1.0f;
+        typeset::fontUp = typeset::fontIt = typeset::fontSym = typeset::fontOp = typeset::fontOpSym = typeset::fontMath = typeset::fontOpMath = nullptr;
         static ImVector<ImWchar> ranges;
-        ImFontGlyphRangesBuilder b;
-        b.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        static const ImWchar extra[] = {0x0370, 0x03FF, 0x2190, 0x22FF, 0};
-        b.AddRanges(extra);
-        b.BuildRanges(&ranges);
+        if (ranges.empty()) {
+            ImFontGlyphRangesBuilder b;
+            b.AddRanges(io.Fonts->GetGlyphRangesDefault());
+            static const ImWchar extra[] = {0x0370, 0x03FF, 0x2190, 0x22FF, 0};
+            b.AddRanges(extra);
+            b.BuildRanges(&ranges);
+        }
         auto load = [&](const std::filesystem::path& p, float px) -> ImFont* {
             std::error_code ec;
             if (!std::filesystem::exists(p, ec)) return nullptr;
@@ -788,10 +1103,10 @@ private:
         };
         // Bundled fonts (fonts/ next to the executable): Lato for the interface, STIX Two for typeset math.
         const std::filesystem::path dir = exeDir() / "fonts";
-        ImFont* ui = load(dir / "Lato-Regular.ttf", 16.0f * uiScale);
+        ImFont* face = load(dir / "Lato-Regular.ttf", 16.0f * uiScale);
         ImFont* up = load(dir / "STIXTwoText-Regular.ttf", 19.0f * uiScale);
         ImFont* it = load(dir / "STIXTwoText-Italic.ttf", 19.0f * uiScale);
-        if (ui && up && it) {
+        if (face && up && it) {
             // Big operators (sum, product) are drawn from the font itself: a separate, larger face with just Sigma and Pi.
             static const ImWchar opRange[] = {0x03A0, 0x03A0, 0x03A3, 0x03A3, 0};
             const std::filesystem::path opPath = dir / "STIXTwoText-Regular.ttf";
@@ -808,18 +1123,39 @@ private:
             }
             typeset::fontUp = up;
             typeset::fontIt = it;
-            typeset::fontSym = ui;
+            typeset::fontSym = face;
             typeset::greekFont = true;
         } else {  // fall back to a system font with Greek letters
             const char* fonts[] = {"C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                                    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"};
             for (const char* f : fonts)
-                if (!ui && (ui = load(f, 16.0f * uiScale))) typeset::greekFont = true;
+                if (!face && (face = load(f, 16.0f * uiScale))) typeset::greekFont = true;
         }
-        if (ui) io.FontDefault = ui;
-        else io.FontGlobalScale = uiScale;
+        if (face) io.FontDefault = face;
+        else {
+            io.Fonts->AddFontDefault();
+            io.FontGlobalScale = uiScale;
+        }
+    }
+    void initImGui() {
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        float xs = 1, ys = 1;
+        glfwGetWindowContentScale(window, &xs, &ys);
+        monitorScale = std::max(xs, 1.0f);
+        applySettings(opts.saved);
+        loadFonts();
 
         ImGui_ImplGlfw_InitForVulkan(window, true);
+        // Ctrl + wheel changes the size of the interface; neither the graph nor a list must see it
+        glfwSetScrollCallback(window, [](GLFWwindow* w, double dx, double dy) {
+            App* a = self(w);
+            if (glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS)
+                a->changeScale(a->userScale + 0.1f * static_cast<float>(dy));
+            else ImGui_ImplGlfw_ScrollCallback(w, dx, dy);
+            a->wake = 3;
+        });
         VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dp.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -841,30 +1177,285 @@ private:
         return (n < 1.5 ? 1 : n < 3.5 ? 2 : n < 7.5 ? 5 : 10) * mag;
     }
 
-    void snippetMenu() {
-        static const char* sn[][2] = {{"fraction", "\\frac{a}{b}"}, {"square root", "\\sqrt{x}"}, {"power", "x^{2}"},
-            {"system of equations", "\\begin{system}x^{2}+y^{2}=25\\\\y=x+1\\end{system}"},
-            {"differential system", "\\begin{system}x'=y\\\\y'=-\\sin(x)-\\frac{y}{4}\\end{system}"},
-            {"linear program", "\\begin{system}x+y\\le 4\\\\x\\le 3\\\\x\\ge 0\\\\y\\ge 0\\\\\\operatorname{maximize}(3x+2y)\\end{system}"},
-            {"solve", "\\operatorname{solve}(x^{2}=2,x)"}, {"root in an interval", "\\operatorname{root}(x^{2}-2,0,2)"}, {"argmin", "\\operatorname{argmin}((x-1)^{2},0,3)"}, {"slope field", "y'=x-y"}, {"double integral", "\\iint_{x^{2}+y^{2}<1}x^{2}\\,dA"}, {"contour integral", "\\oint_{|z|=1}\\frac{1}{z}\\,dz"},
-            {"divergence", "\\nabla\\cdot(x^{2},y^{2})"},
-            {"Taylor series", "y=\\operatorname{taylor}(\\sin x,0,n)"}, {"Fourier series", "y=\\operatorname{fourier}(x,\\pi,n)"},
-            {"error function", "y=\\operatorname{erf}(x)"}, {"Bessel J", "y=\\operatorname{besselj}(0,x)"}, {"Lambert W", "y=\\operatorname{lambertw}(x)"},
-            {"level curves", "\\operatorname{levels}(x^{2}-y^{2})"}, {"gradient", "\\operatorname{gradient}(x^{2}+y^{2})"},
-            {"sum (to infinity)", "\\sum_{n=1}^{\\infty}\\frac{1}{n^2}"}, {"product (to infinity)", "\\prod_{n=1}^{\\infty}\\left(1-\\frac{1}{n^2}\\right)"},
-            {"iterate", "\\operatorname{iter}_{w=z}^{20}\\left(w^2+1\\right)"}, {"escape count", "\\operatorname{esc}_{w=0}^{200}\\left(w^2+z\\right)"},
-            {"absolute value", "\\left|x\\right|"}, {"pi", "\\pi"}, {"infinity", "\\infty"}, {"Gamma", "\\Gamma(x)"}, {"zeta", "\\zeta(x)"},
-            {"conjugate", "\\overline{z}"}, {"Re / Im", "\\operatorname{Re}(z)"}, {"sine", "\\sin(x)"}, {"natural log", "\\ln(x)"}};
-        for (auto& s : sn)
-            if (ImGui::Selectable(s[0]) && activeItem >= 0 && activeItem < static_cast<int>(items.size())) {
-                Item& it = items[activeItem];
-                if (it.text != it.docLatex) { it.doc.setLatex(it.text); }
-                it.doc.insertLatex(s[1]);
-                it.text = it.docLatex = it.doc.latex();
-                focusItem = activeItem;
-                docDirty = true;
-                lastEdit = glfwGetTime();
+    void insertSnippet(const char* latex) {
+        if (items.empty()) addItem();
+        activeItem = std::clamp(activeItem, 0, static_cast<int>(items.size()) - 1);
+        Item& it = items[activeItem];
+        if (it.text != it.docLatex) it.doc.setLatex(it.text);
+        it.doc.insertLatex(latex);
+        it.text = it.docLatex = it.doc.latex();
+        focusItem = activeItem;
+        returnFocus = -1;
+        docDirty = true;
+        lastEdit = glfwGetTime();
+    }
+
+    void openMenu(Menu m) {
+        wanted = m;
+        if (focusItem >= 0) returnFocus = focusItem;
+        focusItem = -1;  // the search box gets the keys
+    }
+
+    // Insert and Examples: a search box above one column for each group. Enter takes the first match.
+    struct Entry { std::string group, name, text; const Snippet* snippet; const Example* example; };
+    void picker(const char* id, const std::vector<Entry>& entries) {
+        const ImVec2 screen = ImGui::GetIO().DisplaySize;
+        std::vector<std::string> groups;
+        for (const Entry& e : entries)
+            if (std::find(groups.begin(), groups.end(), e.group) == groups.end()) groups.push_back(e.group);
+        const float width = std::min(screen.x - 20.0f, 220.0f * uiScale * static_cast<float>(groups.size()));
+        ImGui::SetNextWindowPos(ImVec2((screen.x - width) / 2, toolbarHeight() + 6 * uiScale), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(width, std::min(screen.y - toolbarHeight() - 70 * uiScale, 520 * uiScale)));
+        if (!ImGui::BeginPopup(id)) return;
+        if (focusSearch) { ImGui::SetKeyboardFocusHere(); focusSearch = false; }
+        ImGui::SetNextItemWidth(-1);
+        const bool enter = ImGui::InputTextWithHint("##search", "Search", search, sizeof search, ImGuiInputTextFlags_EnterReturnsTrue);
+        const Entry* chosen = nullptr;
+        const Entry* first = nullptr;
+        for (const Entry& e : entries)
+            if (!first && uilogic::matches(search, e.text)) first = &e;
+        ImGui::BeginChild("##list", ImVec2(0, 0));
+        if (!first) ImGui::TextDisabled("Nothing matches. Try a shorter word.");
+        else if (ImGui::BeginTable("##columns", static_cast<int>(groups.size()), ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame)) {
+            ImGui::TableNextRow();
+            for (const std::string& g : groups) {
+                ImGui::TableNextColumn();
+                ui::heading(g.c_str());
+                for (const Entry& e : entries) {
+                    if (e.group != g || !uilogic::matches(search, e.text)) continue;
+                    ImGui::PushID(&e);
+                    ImGui::PushTextWrapPos(0);
+                    const ImVec2 at = ImGui::GetCursorPos();
+                    const float h = ImGui::CalcTextSize(e.name.c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y;
+                    if (ImGui::Selectable("##pick", search[0] && &e == first, 0, ImVec2(0, h))) chosen = &e;
+                    ImGui::SetCursorPos(at);
+                    ImGui::TextUnformatted(e.name.c_str());
+                    ImGui::PopTextWrapPos();
+                    ImGui::PopID();
+                }
             }
+            ImGui::EndTable();
+        }
+        ImGui::EndChild();
+        if (enter) chosen = first;
+        if (chosen) {
+            if (chosen->snippet) insertSnippet(chosen->snippet->latex);
+            else { loadExample(*chosen->example); returnFocus = -1; focusItem = -1; }
+            ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    void pickers() {
+        if (wanted != Menu::None) {
+            ImGui::OpenPopup(wanted == Menu::Insert ? "insert" : "examples");
+            search[0] = 0;
+            focusSearch = true;
+            wanted = Menu::None;
+            wake = std::max(wake, 4);
+        }
+        std::vector<Entry> insert, load;
+        for (const Snippet& s : SNIPPETS) insert.push_back({s.group, s.name, std::string(s.group) + " " + s.name + " " + s.latex, &s, nullptr});
+        for (const Example& e : examples()) load.push_back({e.group, e.name, e.group + " " + e.name, nullptr, &e});
+        picker("insert", insert);
+        picker("examples", load);
+        if (returnFocus >= 0 && !ImGui::IsPopupOpen("insert") && !ImGui::IsPopupOpen("examples")) {
+            if (returnFocus < static_cast<int>(items.size())) focusItem = returnFocus;
+            returnFocus = -1;
+        }
+    }
+
+    void shortcuts() {
+        const bool typing = focusItem >= 0 || ImGui::GetIO().WantTextInput;
+        auto ctrl = [](ImGuiKey k) { return ImGui::Shortcut(ImGuiMod_Ctrl | k, ImGuiInputFlags_RouteAlways); };
+        if (typing && ctrl(ImGuiKey_I)) openMenu(Menu::Insert);
+        if (ctrl(ImGuiKey_E)) openMenu(Menu::Examples);
+        if (!files.isOpen()) {
+            if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S, ImGuiInputFlags_RouteAlways)) askFile(ui::FileDialog::Mode::Save);
+            else if (ctrl(ImGuiKey_S)) saveGraph();
+            if (ctrl(ImGuiKey_O)) askFile(ui::FileDialog::Mode::Import);
+        }
+        if (ctrl(ImGuiKey_D)) { dark = !dark; setTheme(); }
+        if (ctrl(ImGuiKey_B)) showSidebar = !showSidebar;
+        if (ctrl(ImGuiKey_Equal) || ctrl(ImGuiKey_KeypadAdd)) changeScale(userScale + 0.1f);
+        if (ctrl(ImGuiKey_Minus) || ctrl(ImGuiKey_KeypadSubtract)) changeScale(userScale - 0.1f);
+        if (ctrl(ImGuiKey_0)) changeScale(1.0f);
+    }
+
+    void toolbarDivider() {
+        ImGui::SameLine(0, 10 * uiScale);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddLine(p, ImVec2(p.x, p.y + ImGui::GetFrameHeight()), ImGui::GetColorU32(ImGuiCol_Border), 1.0f);
+        ImGui::Dummy(ImVec2(1, ImGui::GetFrameHeight()));
+        ImGui::SameLine(0, 10 * uiScale);
+    }
+
+    void graphMenu() {
+        ui::heading("Show");
+        if (ui::toggle("Grid", &showGrid)) wake = 3;
+        if (ui::toggle("Axes", &showAxes)) wake = 3;
+        if (!complexMode) {
+            if (ui::toggle("Polar grid", &polarGrid)) wake = 3;
+            if (ui::toggle("Mouse trace", &mouseTrace)) wake = 3;
+            ui::heading("Analysis");
+            if (ui::toggle("Common region", &intersect)) docDirty = true;
+            if (ui::toggle("Corners", &showCorners)) okey.ver = -1;
+            if (ui::toggle("Intersections", &showIntersections)) okey.ver = -1;
+        }
+        ui::heading("Calculation");
+        ImGui::SetNextItemWidth(150 * uiScale);
+        if (ImGui::DragInt("Max terms", &maxTerms, 10, 10, 1000000)) { docDirty = true; okey.ver = -1; }
+        ui::heading("View");
+        if (ImGui::Button("Reset view")) resetView();
+    }
+
+    void appMenu() {
+        ui::heading("Appearance");
+        if (ui::toggle("Dark mode", &dark)) setTheme();
+        ui::toggle("Side panel", &showSidebar);
+        ui::toggle("LaTeX source", &showSource);
+        ui::heading("Size");
+        float scale = userScale * 100;
+        // the new size applies when the mouse releases the slider: the slider must not move under the pointer
+        static float pending = 0;
+        ImGui::TextUnformatted("Interface");
+        if (ui::slider("##ui", pending > 0 ? &pending : &scale, 70, 200, 220 * uiScale, "%.0f %%") && pending == 0) pending = scale;
+        if (ImGui::IsItemActive() && pending == 0) pending = scale;
+        if (ImGui::IsItemDeactivated() && pending > 0) { changeScale(pending / 100); pending = 0; }
+        ImGui::TextUnformatted("Panel width");
+        if (ui::slider("##pw", &panelW, uilogic::MIN_PANEL, 900, 220 * uiScale, "%.0f")) okey.ver = -1;
+        ui::heading("Navigation");
+        ImGui::TextUnformatted("Zoom smoothing");
+        ui::slider("##smooth", &zoomSmooth, 0, 30, 220 * uiScale, zoomSmooth <= 0 ? "off" : "%.0f");
+        ui::heading("Settings file");
+        if (ImGui::Button("Default settings")) defaultSettings();
+        const std::string path = opts.settingsFile.u8string();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 260 * uiScale);
+        ImGui::TextDisabled("%s", path.empty() ? "No folder for the file: settings are not saved." : path.c_str());
+        ImGui::PopTextWrapPos();
+    }
+
+    static void keysMenu() {
+        static const char* keys[][2] = {{"Ctrl + S", "Save graph"}, {"Ctrl + Shift + S", "Save as"}, {"Ctrl + O", "Import graph"},
+                                        {"Ctrl + I", "Insert (while you type)"}, {"Ctrl + E", "Examples"}, {"Ctrl + D", "Dark mode"},
+                                        {"Ctrl + B", "Side panel"}, {"Ctrl + wheel", "Interface size"}, {"Ctrl + middle drag", "Interface size"},
+                                        {"Ctrl + = / - / 0", "Larger / smaller / normal"}, {"Drag panel edge", "Panel width"},
+                                        {"Enter", "New line"}, {"Tab", "Next field, or panel"}, {"R", "Reset view"},
+                                        {"WASD, arrows", "Move"}, {"Q, E", "Zoom"}};
+        if (ImGui::BeginTable("##keys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+            for (auto& k : keys) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(k[0]);
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(k[1]);
+            }
+            ImGui::EndTable();
+        }
+    }
+
+    void buildToolbar() {
+        ImGuiIO& io = ImGui::GetIO();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, toolbarHeight()));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * uiScale, 7 * uiScale));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_PopupBg));
+        ImGui::Begin("##toolbar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                              ImGuiWindowFlags_NoNav);
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        // mode: two joined buttons, the active one is filled
+        for (int m = 0; m < 2; ++m) {
+            const bool on = complexMode == (m == 1);
+            if (on) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(dark ? 0.05f : 1.0f, dark ? 0.08f : 1.0f, dark ? 0.12f : 1.0f, 1.0f));
+            }
+            if (ImGui::Button(m ? "Complex" : "Real")) setMode(m == 1);
+            if (on) ImGui::PopStyleColor(3);
+            ImGui::SameLine(0, 1);
+        }
+        toolbarDivider();
+        if (ImGui::Button("File")) ImGui::OpenPopup("filemenu");
+        if (ImGui::BeginPopup("filemenu")) {
+            if (ImGui::MenuItem("Save", "Ctrl+S")) saveGraph();
+            if (ImGui::MenuItem("Save as...", "Ctrl+Shift+S")) askFile(ui::FileDialog::Mode::Save);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Export...")) askFile(ui::FileDialog::Mode::Export);
+            if (ImGui::MenuItem("Import...", "Ctrl+O")) askFile(ui::FileDialog::Mode::Import);
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Graph settings")) ImGui::OpenPopup("graph");
+        if (ImGui::BeginPopup("graph")) { graphMenu(); ImGui::EndPopup(); }
+        ImGui::SameLine();
+        if (ImGui::Button("App settings")) ImGui::OpenPopup("app");
+        if (ImGui::BeginPopup("app")) { appMenu(); ImGui::EndPopup(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Keys")) ImGui::OpenPopup("keys");
+        if (ImGui::BeginPopup("keys")) { keysMenu(); ImGui::EndPopup(); }
+        toolbarDivider();
+        if (ImGui::Button("+ Line")) { addItem(); focusItem = static_cast<int>(items.size()) - 1; showSidebar = true; }
+        ImGui::SameLine();
+        if (!complexMode) {
+            if (ImGui::Button("+ Table")) {
+                addItem(calc::tableLatex({{1, 1}, {2, 4}, {3, 9}}));
+                items.back().table = true;
+                showSidebar = true;
+            }
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("Insert")) openMenu(Menu::Insert);
+        ImGui::SameLine();
+        if (ImGui::Button("Examples")) openMenu(Menu::Examples);
+        // at a large interface size there is no room; "App settings" has the same switch
+        ImGui::SameLine();
+        if (ImGui::GetContentRegionAvail().x > 100 * uiScale) {
+            toolbarDivider();
+            if (ui::toggle("Dark", &dark)) setTheme();
+        }
+        ImGui::End();
+        pickers();
+        fileDialog();
+        showTitle();
+    }
+
+    // the right edge of the side panel: drag it to change the width
+    void panelGrip() {
+        if (!showSidebar) return;
+        ImGuiIO& io = ImGui::GetIO();
+        const float w = 8 * uiScale, top = toolbarHeight(), h = io.DisplaySize.y - top - 52 * uiScale;
+        ImGui::SetNextWindowPos(ImVec2(panelPixels() - w / 2, top));
+        ImGui::SetNextWindowSize(ImVec2(w, h));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+        ImGui::Begin("##grip", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                          ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoNav);
+        ImGui::InvisibleButton("##g", ImVec2(w, h));
+        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        if (ImGui::IsItemActive()) {
+            const float next = uilogic::clampPanel(io.MousePos.x / uiScale, io.DisplaySize.x / uiScale);
+            if (next != panelW) { panelW = next; okey.ver = -1; wake = 3; }
+        }
+        const float mid = top + h / 2;
+        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(panelPixels() - 2 * uiScale, mid - 24 * uiScale),
+                                                      ImVec2(panelPixels() + 2 * uiScale, mid + 24 * uiScale),
+                                                      ImGui::GetColorU32(hot ? ImGuiCol_SliderGrab : ImGuiCol_TextDisabled), 2 * uiScale);
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+    }
+
+    void errorText(const char* message) const {
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::palette(dark).error);
+        ImGui::TextWrapped("%s", message);
+        ImGui::PopStyleColor();
+    }
+    // a very dark line color would not show on the dark background
+    ImVec4 lineColor(const Item& it) const {
+        ImVec4 c = it.color;
+        const float light = 0.3f * c.x + 0.6f * c.y + 0.1f * c.z;
+        if (dark && light < 0.35f) { const float t = 0.35f - light + 0.3f; c.x += t; c.y += t; c.z += t; }
+        return c;
     }
 
     // The styled math box: shows the expression as typeset math and edits it structurally (like Desmos).
@@ -939,14 +1530,15 @@ private:
         }
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        const ImU32 border = focused ? IM_COL32(45, 112, 183, 255) : IM_COL32(215, 218, 224, 255);
-        dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), focused ? IM_COL32(255, 255, 255, 255) : IM_COL32(246, 247, 249, 255), 6.0f);
+        const ui::Palette& pal = ui::palette(dark);
+        const ImU32 border = focused ? pal.accent : pal.border;
+        dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), focused ? pal.fieldFocus : pal.field, 6.0f);
         dl->AddRect(p, ImVec2(p.x + width, p.y + h), border, 6.0f, 0, focused ? 2.0f : 1.0f);
         dl->PushClipRect(ImVec2(p.x + 3, p.y + 2), ImVec2(p.x + width - 3, p.y + h - 2), true);
         float caretX = -1;
         mathview::draw(dl, it.doc, ox, oy, fs, ImGui::GetColorU32(ImGuiCol_Text), focused, &caretX);
         if (!focused && sz.asc + sz.desc < 1 && it.doc.empty())
-            dl->AddText(ImVec2(p.x + 10 * ui, p.y + h / 2 - 8 * ui), IM_COL32(160, 165, 175, 255), "type an expression...");
+            dl->AddText(ImVec2(p.x + 10 * ui, p.y + h / 2 - 8 * ui), pal.muted, "type an expression...");
         dl->PopClipRect();
         // keep the caret visible
         if (focused && caretX >= 0) {
@@ -997,15 +1589,15 @@ private:
 
     // points from lists: lines between them, a value table and regression
     void pointTools(int i, Item& it, const calc::LineInfo& L) {
-        if (ImGui::Checkbox("Connect", &it.connect)) okey.ver = -1;
-        ImGui::SameLine(); ImGui::Checkbox("Table", &it.table);
-        ImGui::SameLine(); ImGui::SetNextItemWidth(120 * uiScale);
+        if (ui::toggle("Connect", &it.connect)) okey.ver = -1;
+        ImGui::SameLine(); ui::toggle("Table", &it.table);
+        ImGui::SetNextItemWidth(140 * uiScale);
         static const char* kinds[] = {"No fit", "Linear", "Quadratic", "Cubic", "Exponential"};
         if (ImGui::Combo("##fit", &it.fit, kinds, 5)) okey.ver = -1;
         std::string addLine;
         if (it.fit) {
             const calc::Fit f = calc::fitCurve(L.points, static_cast<calc::FitKind>(it.fit - 1));
-            if (!f.ok) ImGui::TextColored(ImVec4(0.8f, 0.1f, 0.1f, 1), "%s", f.error.c_str());
+            if (!f.ok) errorText(f.error.c_str());
             else {
                 ImGui::TextWrapped("%s", f.latex.c_str());
                 ImGui::Text("R^2 = %.6f", f.r2);
@@ -1060,7 +1652,7 @@ private:
         const bool have = it.formats[it.numFormat].ok;
         const calc::Formatted& f = it.formats[have ? it.numFormat : 0];
         const std::string text = f.ok ? f.text : calc::fmtValue(L.value, complexMode);
-        ImGui::TextColored(ImVec4(0.15f, 0.15f, 0.15f, 1), "%s %s", f.exact ? "=" : "\xe2\x89\x88", text.c_str());
+        ImGui::Text("%s %s", f.exact ? "=" : "\xe2\x89\x88", text.c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton("Copy##v")) ImGui::SetClipboardText(text.c_str());
         ImGui::SetNextItemWidth(110 * uiScale);
@@ -1077,11 +1669,11 @@ private:
     }
 
     void seriesPanel(Item& it, const calc::LineInfo& L) {
-        if (ImGui::Checkbox("Series tools", &it.series)) okey.ver = -1;
+        if (ui::toggle("Series tools", &it.series)) okey.ver = -1;
         if (!it.series) return;
         const calc::NodeP sum = calc::findSeries(L.expr);
-        ImGui::SetNextItemWidth(110 * uiScale);
-        if (ImGui::SliderInt("terms", &it.seriesTerms, 1, 200)) okey.ver = -1;
+        float terms = static_cast<float>(it.seriesTerms);
+        if (ui::slider("##terms", &terms, 1, 200, 200 * uiScale, "%.0f terms")) { it.seriesTerms = static_cast<int>(terms + 0.5f); okey.ver = -1; }
         const bool hasX = calc::dependsOn(*sum->a[2], "x");
         if (hasX) {
             ImGui::SameLine();
@@ -1132,46 +1724,11 @@ private:
         if (!showSidebar) return;
         ImGuiIO& io = ImGui::GetIO();
         const float ui = uiScale;
-        ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImVec2(430 * ui, io.DisplaySize.y - 52 * ui));
+        panelW = uilogic::clampPanel(panelW, io.DisplaySize.x / ui);
+        ImGui::SetNextWindowPos(ImVec2(0, toolbarHeight()));
+        ImGui::SetNextWindowSize(ImVec2(panelPixels(), io.DisplaySize.y - toolbarHeight() - 52 * ui));
         ImGui::Begin("##side", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoNav);  // NoNav: Tab belongs to the math editor
-        if (ImGui::RadioButton("Real", !complexMode)) setMode(false);
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Complex", complexMode)) setMode(true);
-        ImGui::SameLine();
-        if (ImGui::Button("Examples")) ImGui::OpenPopup("ex");
-        ImGui::SameLine();
-        if (ImGui::Button("Insert")) ImGui::OpenPopup("ins");
-        ImGui::SameLine();
-        if (ImGui::Button("+ Add")) { addItem(); focusItem = static_cast<int>(items.size()) - 1; }
-        if (ImGui::BeginPopup("ex")) {
-            std::string group;
-            for (auto& e : examples()) {
-                if (e.group != group) { group = e.group; ImGui::SeparatorText(group.c_str()); }
-                if (ImGui::Selectable(e.name.c_str())) loadExample(e);
-            }
-            ImGui::EndPopup();
-        }
-        if (ImGui::BeginPopup("ins")) { snippetMenu(); ImGui::EndPopup(); }
-        ImGui::SetNextItemWidth(90 * ui);
-        if (ImGui::DragInt("Max terms", &maxTerms, 10, 10, 1000000)) { docDirty = true; okey.ver = -1; }
-        ImGui::SameLine(); ImGui::Checkbox("Grid", &showGrid);
-        ImGui::SameLine(); ImGui::Checkbox("Axes", &showAxes);
-        ImGui::SameLine(); ImGui::Checkbox("LaTeX", &showSource);
-        if (!complexMode) {
-            if (ImGui::Checkbox("Polar grid", &polarGrid)) wake = 3;
-            ImGui::SameLine(); if (ImGui::Checkbox("Common region", &intersect)) docDirty = true;
-            ImGui::SameLine(); if (ImGui::Checkbox("Corners", &showCorners)) okey.ver = -1;
-            if (ImGui::Checkbox("Intersections", &showIntersections)) okey.ver = -1;
-            ImGui::SameLine();
-            if (ImGui::Button("+ Table")) {
-                addItem(calc::tableLatex({{1, 1}, {2, 4}, {3, 9}}));
-                items.back().table = true;
-            }
-            ImGui::SameLine(); ImGui::Checkbox("Mouse trace", &mouseTrace);
-        }
-        ImGui::Separator();
 
         int erase = -1, enterFrom = -1;
         bool clickedAny = false;
@@ -1180,12 +1737,17 @@ private:
             ImGui::PushID(static_cast<int>(i));
             Item& it = items[i];
             const calc::LineInfo* L = i < an.lines.size() ? &an.lines[i] : nullptr;
+            ImGui::BeginChild("##card", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+            const ImVec2 corner = ImGui::GetWindowPos();  // a stripe in the color of the line
+            ImGui::GetWindowDrawList()->AddRectFilled(corner, ImVec2(corner.x + 4 * ui, corner.y + ImGui::GetWindowHeight()),
+                                                      ImGui::GetColorU32(lineColor(it)), 8 * ui, ImDrawFlags_RoundCornersLeft);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 4 * ui);
             ImGui::ColorEdit3("##col", &it.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
             ImGui::SameLine();
-            if (ImGui::Checkbox("##vis", &it.visible)) docDirty = true;
+            if (ui::toggle("##vis", &it.visible)) docDirty = true;
             ImGui::SameLine();
             bool clicked = false, enter = false;
-            if (mathEditor(static_cast<int>(i), it, ImGui::GetContentRegionAvail().x - 40 * ui, clickedAny, enter)) {
+            if (mathEditor(static_cast<int>(i), it, ImGui::GetContentRegionAvail().x - 36 * ui, clickedAny, enter)) {
                 docDirty = true;
                 lastEdit = glfwGetTime();
             }
@@ -1196,13 +1758,14 @@ private:
             if (showSource) {
                 ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
                 if (ImGui::InputText("##src", &it.text)) { docDirty = true; lastEdit = glfwGetTime(); }
+                if (ImGui::IsItemActive()) activeItem = static_cast<int>(i);
             }
             if (L) {
-                if (L->type == calc::LT::Error) { if (focusItem != static_cast<int>(i)) ImGui::TextColored(ImVec4(0.8f, 0.1f, 0.1f, 1), "%s", L->error.c_str()); }
-                else if (!L->error.empty()) ImGui::TextColored(ImVec4(0.8f, 0.1f, 0.1f, 1), "%s", L->error.c_str());
+                if (L->type == calc::LT::Error) { if (focusItem != static_cast<int>(i)) errorText(L->error.c_str()); }
+                else if (!L->error.empty()) errorText(L->error.c_str());
                 const bool showVal = L->hasValue && (L->type == calc::LT::Value || (L->type == calc::LT::Const && !L->literal));
                 if (showVal) {
-                    if (L->boolean) ImGui::TextColored(ImVec4(0.15f, 0.15f, 0.15f, 1), "= %s", calc::fmtBool(L->value).c_str());
+                    if (L->boolean) ImGui::Text("= %s", calc::fmtBool(L->value).c_str());
                     else valueRow(it, *L);
                     if (L->truncated) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.8f, 0.5f, 0.0f, 1), "(not converged - raise Max terms)"); }
                 }
@@ -1217,16 +1780,16 @@ private:
                 }
                 if ((L->type == calc::LT::Value || L->type == calc::LT::Curve || L->type == calc::LT::FuncDef) && calc::findSeries(L->expr))
                     seriesPanel(it, *L);
-                if (L->type == calc::LT::Value && !complexMode && L->expr && L->expr->k == calc::K::Int && ImGui::Checkbox("Shade area", &it.shade)) okey.ver = -1;
-                if (L->type == calc::LT::System && L->system && L->system->differential && ImGui::Checkbox("Phase portrait", &it.portrait)) okey.ver = -1;
+                if (L->type == calc::LT::Value && !complexMode && L->expr && L->expr->k == calc::K::Int && ui::toggle("Shade area", &it.shade)) okey.ver = -1;
+                if (L->type == calc::LT::System && L->system && L->system->differential && ui::toggle("Phase portrait", &it.portrait)) okey.ver = -1;
                 if (merged.count(static_cast<int>(i))) ImGui::TextDisabled("part of the common region");
                 else if (L->type == calc::LT::Family) ImGui::TextDisabled("%d curves", L->familySize);
                 if (L->type == calc::LT::Point && L->listPoints) pointTools(static_cast<int>(i), it, *L);
                 const bool function = !complexMode && (L->type == calc::LT::Curve || (L->type == calc::LT::FuncDef && L->fparams.size() == 1));
                 if (function) {
-                    if (ImGui::Checkbox("Table", &it.table)) okey.ver = -1;
+                    if (ui::toggle("Table", &it.table)) okey.ver = -1;
                     ImGui::SameLine();
-                    if (ImGui::Checkbox("Key points", &it.keys)) okey.ver = -1;
+                    if (ui::toggle("Key points", &it.keys)) okey.ver = -1;
                     if (it.table) showFunctionTable(it, *L);
                 }
                 if (L->type == calc::LT::List && L->hasValue)
@@ -1242,8 +1805,7 @@ private:
                         if (a != paramAnim.end()) a->second.value = typed;
                     }
                     ImGui::SameLine();
-                    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 120 * ui);
-                    if (ImGui::SliderFloat("##sl", &v, lo, hi)) {
+                    if (ui::slider("##sl", &v, lo, hi, ImGui::GetContentRegionAvail().x - 112 * ui)) {
                         it.text = withValue(it.text, fmtPlain(v));
                         docDirty = true;
                         auto a = paramAnim.find(L->name);
@@ -1253,33 +1815,45 @@ private:
                     float l2 = lo; if (ImGui::InputFloat("##lo", &l2, 0, 0, "%.4g")) ps.lo = l2;
                     ImGui::SameLine(); ImGui::SetNextItemWidth(48 * ui);
                     float h2 = hi; if (ImGui::InputFloat("##hi", &h2, 0, 0, "%.4g")) ps.hi = h2;
+                    ui::divider();
                     animControls(paramAnim[L->name], ps.v.real(), ps.lo, ps.hi);
                 }
                 bool fieldLike = complexMode && (L->type == calc::LT::Field || (L->type == calc::LT::FuncDef && L->fparams.size() == 1));
+                if (L->type == calc::LT::Value && L->expr && calc::findPath(L->expr)) {
+                    if (ui::toggle("Show contour", &it.contour)) okey.ver = -1;
+                    auto t = contourText.find(i);
+                    if (complexMode && it.contour && t != contourText.end() && !t->second.second.empty()) ImGui::TextWrapped("%s", t->second.second.c_str());
+                }
+                if (fieldLike && static_cast<int>(i) == fieldLine) {
+                    if (ui::toggle("Zeros and poles", &it.zerosPoles)) okey.ver = -1;
+                    auto t = singularText.find(i);
+                    if (it.zerosPoles && t != singularText.end()) ImGui::TextWrapped("%s", t->second.c_str());
+                    ui::divider();
+                }
                 if (fieldLike) {
                     static const char* cs[] = {"Domain coloring", "Phase only", "Modulus", "Real part", "Imag part", "Conformal grid"};
                     static const char* rs[] = {"Cyclic palette", "Heat map + contours"};
                     static const char* ps[] = {"Rainbow", "Ocean", "Fire", "Grayscale"};
                     ImGui::SetNextItemWidth(150 * ui);
                     if (L->realField) { ImGui::Combo("##st", &it.style, rs, 2); ImGui::SameLine(); ImGui::SetNextItemWidth(90 * ui); ImGui::Combo("##pal", &it.palette, ps, 4);
-                                        ImGui::SameLine(); ImGui::SetNextItemWidth(70 * ui); ImGui::SliderFloat("##fq", &it.freq, 0.002f, 0.3f, "scale", ImGuiSliderFlags_Logarithmic);
-                                        ImGui::SameLine(); ImGui::SetNextItemWidth(60 * ui); ImGui::SliderFloat("##sh", &it.shift, 0, 1, "hue"); }
-                    else { ImGui::Combo("##st", &it.style, cs, 6); ImGui::SameLine(); ImGui::SetNextItemWidth(70 * ui); ImGui::SliderFloat("##sh", &it.shift, 0, 1, "hue"); }
+                                        ui::slider("##fq", &it.freq, 0.002f, 0.3f, 200 * ui, "scale %.3f", true);
+                                        ui::slider("##sh", &it.shift, 0, 1, 200 * ui, "hue %.2f"); }
+                    else { ImGui::Combo("##st", &it.style, cs, 6); ui::slider("##sh", &it.shift, 0, 1, 200 * ui, "hue %.2f"); }
                 }
                 if (L->type == calc::LT::Parametric || L->type == calc::LT::Polar) {
                     const char* from = L->type == calc::LT::Polar ? "theta from" : "t from";
                     ImGui::SetNextItemWidth(80 * ui); if (ImGui::InputDouble(from, &it.tmin, 0, 0, "%.4g")) { docDirty = true; it.autoRange = false; }
                     ImGui::SameLine(); ImGui::SetNextItemWidth(80 * ui); if (ImGui::InputDouble("to", &it.tmax, 0, 0, "%.4g")) { docDirty = true; it.autoRange = false; }
-                    if (L->type == calc::LT::Polar) { ImGui::SameLine(); if (ImGui::Checkbox("Auto", &it.autoRange)) docDirty = true; }
+                    if (L->type == calc::LT::Polar) { ImGui::SameLine(); if (ui::toggle("Auto", &it.autoRange)) docDirty = true; }
                 }
                 if (L->type == calc::LT::Flow || L->type == calc::LT::Levels || L->type == calc::LT::System || L->type == calc::LT::Family || L->type == calc::LT::Curve || L->type == calc::LT::Implicit || L->type == calc::LT::Parametric || L->type == calc::LT::Polar ||
                     (L->type == calc::LT::FuncDef && !complexMode && L->fparams.size() == 1)) {
-                    ImGui::SetNextItemWidth(90 * ui);
-                    ImGui::SliderFloat("##th", &it.thick, 1.0f, 8.0f, "width %.1f");
+                    ui::divider();
+                    ui::slider("##th", &it.thick, 1.0f, 8.0f, 200 * ui, "width %.1f");
                 }
                 if (traceable(*L)) {
-                    ImGui::SameLine();
-                    if (ImGui::Checkbox("Point", &it.trace)) {
+                    ui::divider();
+                    if (ui::toggle("Point", &it.trace)) {
                         okey.ver = -1;
                         it.traceAnim.playing = false;
                         if (L->type == calc::LT::Curve || L->type == calc::LT::FuncDef) it.traceAnim.value = camX.hi;
@@ -1293,16 +1867,15 @@ private:
                         double typed;
                         if (exactInput("##uval", it.traceAnim.value, typed)) { it.traceAnim.value = typed; it.traceAnim.playing = false; okey.ver = -1; }
                         ImGui::SameLine();
-                        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-                        if (ImGui::SliderFloat("##u", &u, static_cast<float>(lo), static_cast<float>(hi), fmt)) { it.traceAnim.value = u; okey.ver = -1; }
+                        if (ui::slider("##u", &u, static_cast<float>(lo), static_cast<float>(hi), 0, fmt)) { it.traceAnim.value = u; okey.ver = -1; }
                         animControls(it.traceAnim, it.traceAnim.value, lo, hi);
-                        if (ImGui::Checkbox("Tangent", &it.tangent)) okey.ver = -1;
+                        if (ui::toggle("Tangent", &it.tangent)) okey.ver = -1;
                         ImGui::SameLine();
-                        if (ImGui::Checkbox("Normal", &it.normal)) okey.ver = -1;
+                        if (ui::toggle("Normal", &it.normal)) okey.ver = -1;
                     }
                 }
             }
-            ImGui::Separator();
+            ImGui::EndChild();
             ImGui::PopID();
         }
         if (erase >= 0) {
@@ -1326,17 +1899,18 @@ private:
             focusItem = activeItem = enterFrom + 1;
             docDirty = true;
         }
-        if (ImGui::IsMouseClicked(0) && !clickedAny && !ImGui::IsAnyItemHovered() && !ImGui::IsPopupOpen("ins")) focusItem = -1;
+        if (ImGui::IsMouseClicked(0) && !clickedAny && !ImGui::IsAnyItemHovered() && !ImGui::IsPopupOpen("insert")) focusItem = -1;
         // only one text field has the keyboard: another active field (LaTeX source, numbers, sliders) takes it
         if (ImGui::IsAnyItemActive() && !mathBoxActive) focusItem = -1;
 
         bool any = false;
         for (auto& kv : params) if (kv.second.autoCreated) any = true;
         if (any) {
-            ImGui::SeparatorText("Parameters");
+            ui::heading("Parameters");
             for (auto& kv : params) {
                 if (!kv.second.autoCreated) continue;
                 ImGui::PushID(kv.first.c_str());
+                ImGui::BeginChild("##param", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
                 float v = static_cast<float>(kv.second.v.real()), lo = static_cast<float>(kv.second.lo), hi = static_cast<float>(kv.second.hi);
                 ImGui::Text("%s", kv.first.c_str()); ImGui::SameLine();
                 double typed;
@@ -1348,13 +1922,14 @@ private:
                     docDirty = true;
                 }
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 120 * uiScale);
-                if (ImGui::SliderFloat("##v", &v, lo, hi)) { kv.second.v = v; docDirty = true; paramAnim[kv.first].value = v; }
+                if (ui::slider("##v", &v, lo, hi, ImGui::GetContentRegionAvail().x - 112 * uiScale)) { kv.second.v = v; docDirty = true; paramAnim[kv.first].value = v; }
                 ImGui::SameLine(); ImGui::SetNextItemWidth(48 * uiScale);
                 float l2 = lo; if (ImGui::InputFloat("##lo", &l2, 0, 0, "%.4g")) kv.second.lo = l2;
                 ImGui::SameLine(); ImGui::SetNextItemWidth(48 * uiScale);
                 float h2 = hi; if (ImGui::InputFloat("##hi", &h2, 0, 0, "%.4g")) kv.second.hi = h2;
+                ui::divider();
                 animControls(paramAnim[kv.first], kv.second.v.real(), kv.second.lo, kv.second.hi);
+                ImGui::EndChild();
                 ImGui::PopID();
             }
         }
@@ -1366,7 +1941,7 @@ private:
         const float ui = uiScale;
         ImGui::SetNextWindowPos(ImVec2(0, io.DisplaySize.y), ImGuiCond_Always, ImVec2(0, 1));
         ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, 52 * ui));
-        ImGui::SetNextWindowBgAlpha(0.95f);
+        ImGui::SetNextWindowBgAlpha(0.97f);
         ImGui::Begin("##bar", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings);
         if (ImGui::Button(" - ")) kickZoom(-std::log(2.0), scExtent.width / 2.0, fbH() / 2);
@@ -1375,10 +1950,7 @@ private:
         ImGui::SameLine();
         float zl = static_cast<float>(std::log10(10.0 / span));
         float zmax = static_cast<float>(std::log10(10.0 / minSpan()));
-        ImGui::SetNextItemWidth(220 * ui);
-        if (ImGui::SliderFloat("##zoom", &zl, -6.0f, std::max(zmax, 0.5f), "zoom 1e%.2f")) { span = 10.0 / std::pow(10.0, double(zl)); clampSpan(); zoomLogRemaining = 0; }
-        ImGui::SameLine(); ImGui::SetNextItemWidth(90 * ui);
-        ImGui::SliderFloat("smooth", &zoomSmooth, 0, 30, zoomSmooth <= 0 ? "off" : "%.0f");
+        if (ui::slider("##zoom", &zl, -6.0f, std::max(zmax, 0.5f), 260 * ui, "zoom 1e%.2f")) { span = 10.0 / std::pow(10.0, double(zl)); clampSpan(); zoomLogRemaining = 0; }
         ImGui::SameLine();
         if (ImGui::Button("Reset view")) resetView();
         ImGui::SameLine();
@@ -1390,6 +1962,7 @@ private:
         ImGui::SameLine();
         static const char* tn[] = {"float32", "float64", "double-double"};
         ImGui::TextDisabled("| %s | %.1f ms | %s", complexMode ? tn[usedTier] : "float32", frameMs, gpuName.c_str());
+        if (!notice.empty()) { ImGui::SameLine(); ImGui::Text("| %s", notice.c_str()); }
         if (!baseErr.empty()) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.8f, 0.1f, 0.1f, 1), "| %s", baseErr.c_str()); }
         else if (!compileLog.empty()) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.8f, 0.1f, 0.1f, 1), "| shader error: %.80s", compileLog.c_str()); }
         else if (tierLimited) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.8f, 0.5f, 0, 1), "| deeper zoom unavailable for these functions"); }
@@ -1518,10 +2091,10 @@ private:
                 std::vector<ImVec2> strip;
                 for (auto& p : pl.pts) strip.push_back(ImVec2(float(p[0]), float(p[1])));
                 if (pl.closed && !strip.empty()) strip.push_back(strip.front());
-                const float left = (showSidebar ? 430.0f * uiScale : 0.0f) + 24;  // not under the panel
+                const float left = panelPixels() + 24;  // not under the panel
                 for (size_t k = 0; !labelled && strip.size() > 12 && k < strip.size(); ++k) {
                     const ImVec2 p = strip[(k + strip.size() * 2 / 3) % strip.size()];
-                    if (p.x < left || p.x > c.W - 30 || p.y < 20 || p.y > c.H - 70) continue;
+                    if (p.x < left || p.x > c.W - 30 || p.y < toolbarHeight() + 20 || p.y > c.H - 70) continue;
                     char b[32];
                     std::snprintf(b, sizeof b, "%.4g", level);
                     ov.levels.push_back({p, b});
@@ -1562,6 +2135,114 @@ private:
         }
     }
 
+    // ---- complex analysis ---------------------------------------------------------------------
+    static std::string complexText(calc::cd v) {
+        auto zero = [&](double x) { return std::fabs(x) < 1e-9 * (1 + std::abs(v)) ? 0.0 : x; };
+        char b[64];
+        const double re = zero(v.real()), im = zero(v.imag());
+        if (im == 0) std::snprintf(b, sizeof b, "%.6g", re);
+        else if (re == 0) std::snprintf(b, sizeof b, "%.6gi", im);
+        else std::snprintf(b, sizeof b, "%.6g %c %.6gi", re, im < 0 ? '-' : '+', std::fabs(im));
+        return b;
+    }
+    static std::string singularName(const calc::Singularity& q) {
+        const int m = std::abs(q.order);
+        return std::string(q.order > 0 ? "zero" : "pole") + " z = " + complexText(q.at) + (m > 1 ? ", order " + std::to_string(m) : "");
+    }
+    // a function of one complex variable as the CPU calculates it
+    static calc::ComplexFn complexFunction(calc::NodeP e, calc::Env env, std::string var) {
+        return [e, env, var](calc::cd z) mutable {
+            env.set("x", z.real());
+            env.set("y", z.imag());
+            env.set(var, z);
+            try { return calc::eval(*e, env); } catch (const std::exception&) { return calc::cd(std::nan(""), 0); }
+        };
+    }
+
+    void singularOverlay(const Ctx& c, size_t line, const calc::LineInfo& L, calc::Env env, Overlay& ov, std::string& text) {
+        const bool defined = L.type == calc::LT::FuncDef;
+        env.maxTerms = std::min(maxTerms, 200);  // the search needs many thousand values
+        const double left = panelPixels(), top = toolbarHeight(), bottom = c.H - 52 * uiScale;
+        const double box[4] = {c.cx + (left - c.W / 2) * c.s, c.cy - (bottom - c.H / 2) * c.s, c.cx + c.W / 2 * c.s, c.cy - (top - c.H / 2) * c.s};
+        Search& s = searches[line];
+        const bool same = s.version == docVersion && std::equal(box, box + 4, s.box);
+        if (!same && s.version == docVersion && (zoomLogRemaining != 0 || dragging)) stale = true;  // search when the view stops
+        else if (!same) {
+            s.version = docVersion;
+            std::copy(box, box + 4, s.box);
+            const double cell = 12 * uiScale;
+            s.points = calc::findZerosPoles(complexFunction(L.expr, env, defined ? L.fparams[0] : "z"), box[0], box[1], box[2], box[3],
+                                            static_cast<int>((c.W - left) / cell), static_cast<int>((bottom - top) / cell), 0.4, s.complete);
+        }
+        int zeros = 0, poles = 0;
+        for (const calc::Singularity& q : s.points) {
+            ov.singular.push_back({toScreen(c, q.at.real(), q.at.imag()), q.order, singularName(q)});
+            (q.order > 0 ? zeros : poles) += std::abs(q.order);
+        }
+        text = "in view: " + std::to_string(zeros) + " zeros, " + std::to_string(poles) + " poles (with order)";
+        for (size_t k = 0; k < s.points.size() && k < 12; ++k) text += "\n" + singularName(s.points[k]);
+        if (s.points.size() > 12) text += "\n... point at a mark to see it";
+        if (!s.complete) text += "\nthe search stopped early: zoom in to find all";
+    }
+
+    // what is inside a closed path: the poles with their residues, and the winding number of f
+    static std::string insideText(const calc::Node& n, const calc::Env& env) {
+        const size_t first = n.num == 2 ? 1 : 2;
+        if (n.name != "dz" || calc::dependsOn(*n.a[first], "t")) return "";
+        calc::Env at = env;
+        const std::function<calc::cd(double)> path = [&n, at](double t) mutable { return calc::pathPoint(n, at, t); };
+        double x0 = HUGE_VAL, x1 = -HUGE_VAL, y0 = HUGE_VAL, y1 = -HUGE_VAL;
+        for (int k = 0; k < 400; ++k) {
+            const calc::cd z = path(2 * std::acos(-1.0) * k / 400);
+            x0 = std::min(x0, z.real()); x1 = std::max(x1, z.real());
+            y0 = std::min(y0, z.imag()); y1 = std::max(y1, z.imag());
+        }
+        const double pad = 0.02 * std::max(x1 - x0, y1 - y0);
+        if (!std::isfinite(pad) || !(pad > 0)) return "";
+        const calc::ComplexFn f = complexFunction(n.a[first], env, "z");
+        bool complete = true;
+        const auto found = calc::findZerosPoles(f, x0 - pad, y0 - pad, x1 + pad, y1 + pad, 90, 90, 0.6, complete);
+        std::string text;
+        calc::cd sum = 0;
+        bool sure = complete;
+        for (const calc::Singularity& q : found) {
+            int around = 0;
+            if (q.order > 0 || !calc::windingNumber([&](calc::cd z) { return z - q.at; }, path, around) || !around) continue;
+            calc::cd r;
+            if (!calc::residueAt(f, q.at, r)) { sure = false; continue; }
+            sum += static_cast<double>(around) * r;
+            text += "\n" + singularName(q) + ", residue " + complexText(r);
+        }
+        if (!text.empty()) text = "poles inside:" + text + "\n2 pi i x sum of residues = " + complexText(calc::cd(0, 2 * std::acos(-1.0)) * sum);
+        else text = "no pole found inside";
+        int turns = 0;
+        if (calc::windingNumber(f, path, turns)) text += "\nwinding number of f (zeros - poles inside): " + std::to_string(turns);
+        else text += "\nf is zero or undefined on the path";
+        if (!sure) text += "\nthe list can be incomplete";
+        return text;
+    }
+    void contourOverlay(const Ctx& c, size_t item, const calc::Node& n, calc::Env env, Overlay& ov) {
+        const double tau = 2 * std::acos(-1.0);
+        try {
+            std::vector<ImVec2> strip;
+            for (int k = 0; k <= 600; ++k) {
+                const calc::cd z = calc::pathPoint(n, env, tau * k / 600);
+                strip.push_back(toScreen(c, z.real(), z.imag()));
+            }
+            ov.strips.push_back(strip);
+            for (int k : {100, 300, 500}) {  // arrows show the direction
+                const ImVec2 a = strip[k - 3], b = strip[k + 3];
+                const float len = std::hypot(b.x - a.x, b.y - a.y);
+                if (!(len > 0)) continue;
+                const float h = 9 * uiScale, ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
+                ov.strips.push_back({ImVec2(b.x - h * (ux - 0.6f * uy), b.y - h * (uy + 0.6f * ux)), b,
+                                     ImVec2(b.x - h * (ux + 0.6f * uy), b.y - h * (uy - 0.6f * ux))});
+            }
+            auto& text = contourText[item];
+            if (complexMode && text.first != docVersion) text = {docVersion, insideText(n, env)};
+        } catch (const std::exception&) {}
+    }
+
     // The points are in world coordinates, so they stay right while the view moves. A new search runs when it stops.
     const Solved& solveCached(std::pair<size_t, size_t> key, const std::vector<calc::Edge>& edges, const calc::NodeP& cond, const calc::Env& env, int cells) {
         Solved& s = solved[key];
@@ -1598,7 +2279,7 @@ private:
 
     // asymptotes of one graph: dashed lines, each with its equation
     void asymptoteOverlay(const Ctx& c, const std::function<double(double)>& f, Overlay& ov) const {
-        const float left = showSidebar ? 430.0f * uiScale : 0.0f;
+        const float left = panelPixels();
         for (const calc::Asymptote& a : calc::asymptotes(f, viewBox[0], viewBox[2])) {
             calc::Polyline line;
             const double xa = a.vertical ? a.b : viewBox[0], xb = a.vertical ? a.b : viewBox[2];
@@ -1616,7 +2297,7 @@ private:
                 text = "y = " + (a.m == 0 ? coord(a.b) : slope + (a.b == 0 ? "" : (a.b < 0 ? " - " : " + ") + coord(std::fabs(a.b))));
             }
             const float x = a.vertical ? p.x : left + 90 * uiScale;
-            const float y = a.vertical ? 24 * uiScale : toScreen(c, c.cx + (x - c.W / 2) * c.s, a.m * (c.cx + (x - c.W / 2) * c.s) + a.b).y;
+            const float y = a.vertical ? toolbarHeight() + 24 * uiScale : toScreen(c, c.cx + (x - c.W / 2) * c.s, a.m * (c.cx + (x - c.W / 2) * c.s) + a.b).y;
             ov.levels.push_back({ImVec2(x, y), text});
         }
     }
@@ -1727,7 +2408,7 @@ private:
                     u = t.u;
                     slope = t.slope;
                     bend = t.curvature;
-                    col = ImGui::GetColorU32(items[o].color);
+                    col = ImGui::GetColorU32(lineColor(items[o]));
                 }
                 continue;
             }
@@ -1745,7 +2426,7 @@ private:
             const double h = std::max(c.s * 1e-2, 1e-6 * (1 + std::fabs(x)));
             slope = (f(x + h) - f(x - h)) / (2 * h);
             bend = calc::curvature(f, x);
-            col = ImGui::GetColorU32(items[o].color);
+            col = ImGui::GetColorU32(lineColor(items[o]));
         }
         if (!col) return;
         const ImVec2 p = toScreen(c, px, by);
@@ -1764,8 +2445,8 @@ private:
         ImVec2 at(p.x + 10, p.y + 10);
         const ImVec2 size = ImGui::CalcTextSize(b);
         at.x = std::min(at.x, static_cast<float>(c.W) - size.x - 8);  // stay in the window
-        dl->AddRectFilled(ImVec2(at.x - 4, at.y - 2), ImVec2(at.x + size.x + 4, at.y + size.y + 2), IM_COL32(255, 255, 255, 225), 4.0f);
-        dl->AddText(at, IM_COL32(30, 30, 30, 255), b);
+        dl->AddRectFilled(ImVec2(at.x - 4, at.y - 2), ImVec2(at.x + size.x + 4, at.y + size.y + 2), ui::palette(dark).label, 4.0f);
+        dl->AddText(at, ui::palette(dark).ink, b);
     }
 
     void systemOverlay(const Ctx& c, const calc::LineInfo& L, calc::Env env, Overlay& ov, std::string& text) {
@@ -1835,7 +2516,7 @@ private:
                 if (name.empty() && calc::dependsOn(*e.f, kv.first)) name = kv.first;
         }
         if (name.empty()) return;
-        if (ImGui::Checkbox(("Count solutions against " + name).c_str(), &it.countSolutions)) it.countKey.clear();
+        if (ui::toggle(("Count solutions against " + name).c_str(), &it.countSolutions)) it.countKey.clear();
         if (!it.countSolutions) return;
         const calc::ParamState& ps = params[name];
         char b[256];
@@ -1867,6 +2548,7 @@ private:
         viewBox[0] = c.cx - c.W / 2 * c.s; viewBox[1] = c.cy - c.H / 2 * c.s;
         viewBox[2] = c.cx + c.W / 2 * c.s; viewBox[3] = c.cy + c.H / 2 * c.s;
         solutions.clear();
+        singularText.clear();
         calc::Env env;
         env.complexMode = complexMode;
         env.funcs = &an.funcs;
@@ -1992,6 +2674,8 @@ private:
                     if (L.system->differential && L.edges.size() == 2)
                         flowOverlay(c, field(env, L.edges[0].f, L.edges[1].f), env, L, true, items[o].portrait, ov);
                 }
+                if (complexMode && static_cast<int>(i) == fieldLine && items[o].zerosPoles) singularOverlay(c, i, L, env, ov, singularText[o]);
+                if (L.type == calc::LT::Value && L.expr && calc::findPath(L.expr) && items[o].contour) contourOverlay(c, o, *calc::findPath(L.expr), env, ov);
                 if (L.type == calc::LT::Flow) flowOverlay(c, field(env, nullptr, L.expr), env, L, false, false, ov);
                 if (L.type == calc::LT::Gradient) gradientOverlay(c, L, env, ov);
                 if (items[o].keys && !complexMode && (L.type == calc::LT::Curve || (L.type == calc::LT::FuncDef && L.fparams.size() == 1)))
@@ -2066,10 +2750,10 @@ private:
     // a labelled point; a click on it copies the coordinates
     void drawMark(ImDrawList* dl, const std::pair<ImVec2, std::string>& m) {
         const ImVec2 at(m.first.x + 8, m.first.y - 20), size = ImGui::CalcTextSize(m.second.c_str());
-        dl->AddCircleFilled(m.first, 4.5f, IM_COL32(30, 30, 30, 255));
+        dl->AddCircleFilled(m.first, 4.5f, ui::palette(dark).ink);
         dl->AddCircle(m.first, 4.5f, IM_COL32(255, 255, 255, 230), 0, 1.5f);
-        dl->AddRectFilled(ImVec2(at.x - 3, at.y - 1), ImVec2(at.x + size.x + 3, at.y + size.y + 1), IM_COL32(255, 255, 255, 215), 3.0f);
-        dl->AddText(at, IM_COL32(30, 30, 30, 255), m.second.c_str());
+        dl->AddRectFilled(ImVec2(at.x - 3, at.y - 1), ImVec2(at.x + size.x + 3, at.y + size.y + 1), ui::palette(dark).label, 3.0f);
+        dl->AddText(at, ui::palette(dark).ink, m.second.c_str());
         const ImVec2 mouse = ImGui::GetIO().MousePos;
         if (ImGui::IsMouseClicked(0) && !ImGui::GetIO().WantCaptureMouse && std::hypot(mouse.x - m.first.x, mouse.y - m.first.y) < 9 * uiScale)
             ImGui::SetClipboardText(m.second.c_str());
@@ -2082,11 +2766,11 @@ private:
         ImDrawList* dl = ImGui::GetBackgroundDrawList();
         // axis labels
         const double step = gridStep();
-        const bool dark = complexMode;
-        ImU32 tc = dark ? IM_COL32(255, 255, 255, 230) : IM_COL32(60, 60, 60, 255);
+        const ui::Palette& pal = ui::palette(dark);
+        const ImU32 tc = complexMode ? IM_COL32(255, 255, 255, 230) : pal.grid;
         if (showAxes && step > 3e-6 * centerMag()) {
             ImVec2 o = toScreen(c, 0, 0);
-            float ax = std::clamp(o.x, 4.0f, float(c.W) - 30), ay = std::clamp(o.y, 14.0f, float(c.H) - 70);
+            float ax = std::clamp(o.x, panelPixels() + 4.0f, float(c.W) - 30), ay = std::clamp(o.y, toolbarHeight() + 14.0f, float(c.H) - 70);
             for (double x = std::ceil((c.cx - c.W / 2 * c.s) / step) * step; x < c.cx + c.W / 2 * c.s; x += step) {
                 if (std::fabs(x) < step * 1e-6) continue;
                 char b[32]; std::snprintf(b, sizeof b, "%.6g", x);
@@ -2117,27 +2801,43 @@ private:
         for (size_t i = 0; i < overlays.size(); ++i) {
             const size_t o = ownerOf(i);
             if (o >= items.size() || !items[o].visible) continue;
-            ImU32 col = ImGui::GetColorU32(items[o].color);
+            ImU32 col = ImGui::GetColorU32(lineColor(items[o]));
             for (auto& s : overlays[i].strips) dl->AddPolyline(s.data(), static_cast<int>(s.size()), col, 0, items[o].thick);
             for (auto& g : overlays[i].guides) dl->AddPolyline(g.data(), static_cast<int>(g.size()), (col & 0x00FFFFFF) | 0xA0000000, 0, 1.5f * uiScale);
             if (!overlays[i].label.empty()) {  // text on a light box, readable on any background
                 const ImVec2 at = overlays[i].labelAt, size = ImGui::CalcTextSize(overlays[i].label.c_str());
-                dl->AddRectFilled(ImVec2(at.x - 4, at.y - 2), ImVec2(at.x + size.x + 4, at.y + size.y + 2), IM_COL32(255, 255, 255, 220), 4.0f);
-                dl->AddText(at, IM_COL32(30, 30, 30, 255), overlays[i].label.c_str());
+                dl->AddRectFilled(ImVec2(at.x - 4, at.y - 2), ImVec2(at.x + size.x + 4, at.y + size.y + 2), ui::palette(dark).label, 4.0f);
+                dl->AddText(at, ui::palette(dark).ink, overlays[i].label.c_str());
             }
             for (auto& q : overlays[i].area) dl->AddQuadFilled(q[0], q[1], q[2], q[3], (col & 0x00FFFFFF) | 0x48000000);
             for (auto& q : overlays[i].field) dl->AddLine(q[0], q[1], (col & 0x00FFFFFF) | 0xA0000000, 1.2f * uiScale);
             for (auto& m : overlays[i].levels) {
                 const ImVec2 size = ImGui::CalcTextSize(m.second.c_str()), at(m.first.x - size.x / 2, m.first.y - size.y / 2);
-                dl->AddRectFilled(ImVec2(at.x - 2, at.y), ImVec2(at.x + size.x + 2, at.y + size.y), IM_COL32(255, 255, 255, 235), 3.0f);
+                dl->AddRectFilled(ImVec2(at.x - 2, at.y), ImVec2(at.x + size.x + 2, at.y + size.y), ui::palette(dark).label, 3.0f);
                 dl->AddText(at, col, m.second.c_str());
             }
             for (auto& p : overlays[i].trail) dl->AddCircleFilled(p, 2.0f, col);
             for (auto& m : overlays[i].marks) drawMark(dl, m);
+            for (auto& q : overlays[i].singular) {
+                const float r = 6 * uiScale;
+                const ImU32 white = IM_COL32(255, 255, 255, 255), black = IM_COL32(0, 0, 0, 255);
+                if (q.order > 0) {
+                    dl->AddCircle(q.at, r, black, 0, 4.5f * uiScale);
+                    dl->AddCircle(q.at, r, white, 0, 2.0f * uiScale);
+                } else
+                    for (auto pass : {std::make_pair(black, 5.0f), std::make_pair(white, 2.0f)}) {
+                        dl->AddLine(ImVec2(q.at.x - r, q.at.y - r), ImVec2(q.at.x + r, q.at.y + r), pass.first, pass.second * uiScale);
+                        dl->AddLine(ImVec2(q.at.x - r, q.at.y + r), ImVec2(q.at.x + r, q.at.y - r), pass.first, pass.second * uiScale);
+                    }
+                if (std::abs(q.order) > 1)
+                    dl->AddText(ImVec2(q.at.x + r + 2, q.at.y - r - ImGui::GetFontSize() / 2), white, std::to_string(std::abs(q.order)).c_str());
+                if (std::hypot(ImGui::GetIO().MousePos.x - q.at.x, ImGui::GetIO().MousePos.y - q.at.y) < 10 * uiScale && !ImGui::GetIO().WantCaptureMouse)
+                    ImGui::SetTooltip("%s", q.text.c_str());
+            }
             if (i < items.size())
                 for (size_t k = 0; k < an.lines[i].points.size() + 1 && k < overlays[i].dots.size() && k < 200; ++k)
                     if (an.lines[i].type == calc::LT::Point && movable(i, k)) dl->AddCircle(overlays[i].dots[k], 9.0f * uiScale, (col & 0x00FFFFFF) | 0x80000000, 0, 1.5f);
-            for (auto& d : overlays[i].dots) { dl->AddCircleFilled(d, 5.5f, col); dl->AddCircle(d, 5.5f, IM_COL32(255, 255, 255, 220), 0, 1.5f); }
+            for (auto& d : overlays[i].dots) { dl->AddCircleFilled(d, 5.5f, col); dl->AddCircle(d, 5.5f, ui::palette(dark).label, 0, 1.5f); }
         }
         for (auto& m : crossings) drawMark(dl, m);
         drawMouseTrace(c, dl);
@@ -2392,7 +3092,7 @@ private:
         u.viewf[0] = float(camX.hi); u.viewf[1] = float(camY.hi); u.viewf[2] = float(scale); u.viewf[3] = float(now);
         u.resv[0] = float(scExtent.width); u.resv[1] = float(scExtent.height); u.resv[2] = float(maxTerms); u.resv[3] = 100000.0f;
         bool gridOk = gridStep() > 3e-6 * centerMag();  // below float resolution the grid would be garbage
-        u.gv[0] = float(gridStep()); u.gv[1] = (showGrid && gridOk) ? 1.f : 0.f; u.gv[2] = showAxes ? 1.f : 0.f;
+        u.gv[0] = float(gridStep()); u.gv[1] = (showGrid && gridOk) ? 1.f : 0.f; u.gv[2] = showAxes ? 1.f : 0.f; u.gv[3] = dark ? 1.f : 0.f;
         auto bits = [](double d, uint32_t* o) { uint64_t b; std::memcpy(&b, &d, 8); o[0] = uint32_t(b); o[1] = uint32_t(b >> 32); };
         bits(camX.hi, &u.cxb[0]); bits(camX.lo, &u.cxb[2]);
         bits(camY.hi, &u.cyb[0]); bits(camY.lo, &u.cyb[2]);
@@ -2414,7 +3114,8 @@ private:
                 const Item& it = items[ownerOf(relLines[j])];
                 const calc::LineInfo& owner = an.lines[ownerOf(relLines[j])];
                 const bool nullcline = owner.system && owner.system->differential;  // faint: the solution curves stand out
-                u.C[j][0] = it.color.x; u.C[j][1] = it.color.y; u.C[j][2] = it.color.z; u.C[j][3] = nullcline ? 0.3f : 1.0f;
+                const ImVec4 lc = lineColor(it);
+                u.C[j][0] = lc.x; u.C[j][1] = lc.y; u.C[j][2] = lc.z; u.C[j][3] = nullcline ? 0.3f : 1.0f;
                 u.S[j][0] = it.thick;
             }
         }
@@ -2468,7 +3169,10 @@ private:
         while (!glfwWindowShouldClose(window)) {
             if (animating || wake > 0 || docDirty || pendingBuild) {
                 if (pendingBuild && wake <= 0 && !animating) glfwWaitEventsTimeout(0.1); else glfwPollEvents();
-            } else glfwWaitEvents();
+            } else {
+                saveSettings();
+                glfwWaitEvents();
+            }
             int w, h;
             glfwGetFramebufferSize(window, &w, &h);
             if (w == 0 || h == 0) { glfwWaitEvents(); continue; }
@@ -2478,12 +3182,16 @@ private:
             double dt = wasIdle ? 1.0 / 60.0 : std::min(now - last, 0.1);
             last = now; wasIdle = false;
             frameMs = frameMs * 0.8 + dt * 1000.0 * 0.2;
+            applyScale();
             ImGui_ImplVulkan_NewFrame();
             ImGui_ImplGlfw_NewFrame();
             ImGui::NewFrame();
             update(dt);
             if (stepAnimations(dt)) animating = true;
+            shortcuts();
             buildSidebar();
+            buildToolbar();
+            panelGrip();
             buildBottomBar();
             if (docDirty) reanalyze();
             drawOverlays();
@@ -2492,6 +3200,7 @@ private:
             drawFrame(now);
             if (wake > 0) --wake;
         }
+        saveSettings();
         vkDeviceWaitIdle(device);
     }
 
@@ -2526,6 +3235,8 @@ private:
 
 int main(int argc, char** argv) {
     Options o;
+    o.settingsFile = settings::userFile();
+    o.saved = settings::load(o.settingsFile);
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : ""; };
@@ -2535,6 +3246,10 @@ int main(int argc, char** argv) {
         else if (a == "--common-region") o.commonRegion = true;
         else if (a == "--corners") o.corners = true;
         else if (a == "--key-points") o.keyPoints = true;
+        else if (a == "--open") o.openFile = next();
+        else if (a == "--dark") o.saved.dark = true;
+        else if (a == "--ui-scale") o.saved.scale = uilogic::clampScale(static_cast<float>(std::atof(next())));
+        else if (a == "--panel-width") o.saved.panelWidth = std::max(uilogic::MIN_PANEL, static_cast<float>(std::atof(next())));
         else if (a == "--intersections") o.intersections = true;
         else if (a == "--tier") o.tier = next();
         else if (a == "--expr") o.exprs.push_back(next());

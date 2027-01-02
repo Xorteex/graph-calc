@@ -23,7 +23,7 @@ layout(location = 0) out vec4 outColor;
 layout(std140, set = 0, binding = 0) uniform U {
     vec4 viewf;   // center.x, center.y, world units per pixel (float), time
     vec4 resv;    // resolution.xy, max terms, max iterations
-    vec4 gv;      // grid step, grid on, axes on, unused
+    vec4 gv;      // grid step, grid on, axes on, dark theme
     uvec4 cxb;    // center x as double bits: hi (xy), lo (zw)
     uvec4 cyb;
     uvec4 scb;    // world units per pixel as double bits (xy)
@@ -919,7 +919,8 @@ private:
           << "  float sc = u.viewf.z;\n"
           << "  vec2 p = vec2(u.viewf.x + (gl_FragCoord.x - 0.5 * u.resv.x) * sc, u.viewf.y - (gl_FragCoord.y - 0.5 * u.resv.y) * sc);\n"
           << probeCode
-          << "  vec3 col = vec3(1.0);\n  col = gridLayer(col, p, sc, vec3(0.0));\n"
+          << "  bool dark = u.gv.w > 0.5;\n  vec3 col = dark ? vec3(0.086, 0.106, 0.137) : vec3(1.0);\n"
+          << "  col = gridLayer(col, p, sc, dark ? vec3(0.82, 0.86, 0.92) : vec3(0.0));\n"
           << blocks.str() << "  outColor = vec4(col, 1.0);\n}\n";
         return o.str();
     }

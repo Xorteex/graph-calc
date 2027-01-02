@@ -17,7 +17,7 @@ Priorities:
 ## 1. Real analysis
 Goal: include all tools of a calculus or real-analysis course. The user types math and sees the plot immediately.
 
-Next items: series tools, more special functions.
+Next items: complex analysis (§2). The 3D item needs §4 first.
 
 **Curves and relations**
 - [x] Piecewise functions, restrictions and `\begin{cases}`. Open: a multi-row editor element.
@@ -75,8 +75,9 @@ Next items: series tools, more special functions.
 ## 2. Complex analysis
 Goal: make Complex mode a tool for study, not only for colors.
 
-- [ ] Contour integrals `\oint_\gamma f(z)\,dz` along a curve. Residues.
-- [ ] Find zeros and poles. Show multiplicity and winding numbers.
+- [x] Contour integrals `\oint_\gamma f(z)\,dz` on a closed curve, with the curve in the plot. Residues.
+  Open: open curves, and a curve that you draw or drag.
+- [x] Find zeros and poles. Show multiplicity and winding numbers.
 - [ ] Riemann sphere view and stereographic projection.
 - [ ] Conformal mapping view: show the image of a grid, curve or region (two planes side by side).
 - [ ] Branch cuts of `\log`, `z^{a}`, `\sqrt[n]{z}`. Analytic continuation along a path.
@@ -193,10 +194,11 @@ Goal: surfaces and volumes with an orbit camera, exact and fast.
 
 **Editor**
 - [ ] Undo and redo for each line and for the document.
-- [ ] Save and load documents. Recent files. Export PNG and SVG.
+- [x] Save, export and import graphs as JSON files.
+- [ ] Recent files. Export PNG and SVG. Ask before close.
 - [ ] Automatic completion, bracket highlight, better error positions.
 - [ ] Mouse selection across elements. Double click to select a word or structure.
-- [ ] List of keyboard shortcuts, dark theme, font size control.
+- [x] List of keyboard shortcuts, dark theme, interface size control.
 
 **Speed**
 - [ ] Explicit curves use the CPU for each pixel column. Use the GPU or adaptive sampling.
@@ -232,14 +234,14 @@ Goal: surfaces and volumes with an orbit camera, exact and fast.
 **Navigation and view**
 - [ ] Zoom to fit, zoom to a box, double click to reset, separate x and y scales.
 - [ ] Show coordinates at the pointer and copy them. Optional pan inertia.
-- [ ] Axis labels in multiples of pi, log axes, polar grid, grid colors, dark mode.
-- [ ] Keep window size, panel state, mode and options between sessions.
+- [ ] Axis labels in multiples of pi, log axes, grid colors.
+- [x] Keep window size, panel width, theme, interface size, mode and options between sessions.
 
 **Input and errors**
 - [ ] Completion list for functions and parameters. Bracket highlight.
 - [ ] Show errors at the cursor. Suggest a correct name for an unknown one.
-- [ ] Search in the Examples menu. Recent examples. Groups in the Insert menu.
-- [ ] Keyboard help (F1) and a tip on each control.
+- [x] Search and columns in the Examples and Insert menus. Open: recent examples.
+- [ ] Keyboard help (F1) and a tip on each control. The **Keys** menu is complete.
 - [ ] Interface language option (for example, Russian) with Cyrillic glyphs. Accept non-Latin keyboard layouts safely.
 
 **Output**

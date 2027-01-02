@@ -64,6 +64,14 @@ vk-fractals/
 │  ├─ mathedit.hpp/.cpp     editor data: tree, cursor, type rules, LaTeX input and output    ~80 / ~780
 │  ├─ mathview.hpp/.cpp     editor view: layout, drawing, selection, mouse position          ~15 / ~420
 │  ├─ typeset.hpp/.cpp      font variables only                                              ~15 / ~10
+│  ├─ widgets.hpp/.cpp      theme colors, switch, slider                                       ~15 / ~160
+│  ├─ settings.hpp/.cpp     settings file: JSON text, load, save, user folder                ~35 / ~200
+│  ├─ graphfile.hpp/.cpp    graph files: all graph data as JSON, old form, folder             ~70 / ~330
+│  ├─ filedialog.hpp/.cpp   file window for Save, Export and Import                          ~40 / ~140
+│  ├─ json.hpp              JSON reader and string writer                                    ~120
+│  ├─ complexanalysis.cpp   zeros, poles, residues, winding numbers                          ~180
+│  ├─ uilogic.hpp           search and size limits (no ImGui)                                    ~30
+│  ├─ snippets.hpp          data for the Insert menu                                             ~45
 │  ├─ examples.hpp          data for the Examples menu                                       ~75
 │  └─ main.cpp              application: Vulkan, user interface, camera, overlays            ~1460
 └─ tests/
@@ -72,8 +80,8 @@ vk-fractals/
    └─ gpu_probe_tests.cpp   compares GPU results with CPU results
 ```
 CMake libraries:
-- `calc` = latex, anim, calculus, contour, eval, lists, fit, systems, drag, series, flow, integrals, special, exact, trace, seriestools, analyze, codegen, mathedit (no user interface, no Vulkan).
-- `graphcalc` = main, typeset, mathview, with imgui, glfw, Vulkan and shaderc.
+- `calc` = latex, anim, calculus, contour, eval, lists, fit, systems, drag, series, flow, integrals, special, exact, trace, seriestools, analyze, codegen, mathedit, settings (no user interface, no Vulkan).
+- `graphcalc` = main, typeset, mathview, widgets, with imgui, glfw, Vulkan and shaderc.
 
 ## 4. File details
 
@@ -200,7 +208,8 @@ CMake libraries:
 | camera | zoom, pan, `update` |
 | document | `addItem`, `setMode`, animation functions, `loadExample`, `reanalyze` |
 | compile | `compileGlsl`, `buildVariant`, `maybeBuild`, `pickTier` |
-| imgui | `initImGui` (fonts), `mathEditor`, `buildSidebar`, `buildBottomBar` |
+| imgui | `setTheme`, `changeScale`, `applyScale`, `loadFonts`, `initImGui`, `insertSnippet`, `mathEditor` |
+| toolbar | `picker`, `shortcuts`, `graphMenu`, `appMenu`, `buildToolbar`, `panelGrip`, `buildSidebar`, `buildBottomBar` |
 | overlays | `computeOverlays` (curves, points, dashes, traced point), `drawOverlays` |
 | vulkan | device, swapchain, pipelines, commands |
 | drawing | `fillUBO`, `drawFrame`, `loop`, `cleanup`, `main()` (command line) |
@@ -256,13 +265,22 @@ CMake libraries:
 | Camera, zoom, pan | main.cpp camera section |
 | Curves, points, axis labels | main.cpp overlays section |
 | Examples menu | examples.hpp |
+| Insert menu | snippets.hpp, main.cpp `picker` |
+| Toolbar, settings, key bindings | main.cpp `buildToolbar`, `shortcuts` |
+| Graph files, Save, Export, Import | graphfile.cpp, filedialog.cpp, main.cpp `saveGraph`, `readGraph`, `askFile` |
+| Zeros, poles, residues, contours | complexanalysis.cpp, integrals.cpp `pathPoint`, main.cpp `singularOverlay`, `contourOverlay` |
+| Settings file | settings.cpp `fields`, main.cpp `applySettings`, `currentSettings`, `saveSettings` |
+| Dark mode | widgets.cpp `palette`, `applyStyle`; codegen.cpp `realMain` (`gv.w`) |
+| Interface size, panel width | main.cpp `applyScale`, `loadFonts`, `panelGrip`, uilogic.hpp |
 | Vulkan, swapchain, pipelines | main.cpp vulkan and drawing sections |
-| Fonts | main.cpp `initImGui`, typeset.cpp, `fonts/` |
+| Fonts | main.cpp `loadFonts`, typeset.cpp, `fonts/` |
 | Command-line options | main.cpp `main()` |
 | Build and targets | CMakeLists.txt |
 | Plans and ideas | TODO.md |
 
 ## 6. Rules that must stay true
+- A new property of a line goes in `graphfile::Line`, `readLine`, `toJson`, `currentGraph` and `itemFrom`.
+- A new setting goes in `Settings`, `all()`, `fields()`, `applySettings` and `currentSettings`.
 - The **UBO layout** must be the same in three places: `kHeader` (codegen.cpp), `struct UBO` (main.cpp) and test code.
 - Parameters are complex pairs, two in each `vec4`, with a maximum of 128. Colors are `C[16]`. Styles are `S[16]`.
   `S[0]` is the field style.

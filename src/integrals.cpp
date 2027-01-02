@@ -163,26 +163,50 @@ cd evalRegionIntegral(const Node& n, Env& env) {
     return r.integrate(0);
 }
 
-// a = {path..., integrand...}; name = "dz", "ds" or "dr"; path kind in num: 0 circle {center, radius}, 1 (x(t), y(t)), 2 z(t)
+// a = {path..., integrand...}; name = "dz", "ds" or "dr"; path kind in num: 0 circle {center, radius}, 1 (x(t), y(t)), 2 z(t).
+// Kind 3 is residue(f, a): name "res", a = {a, f}.
+cd pathPoint(const Node& n, Env& env, double t) {
+    const int kind = static_cast<int>(n.num);
+    env.set("t", t);
+    if (kind == 0) {
+        const cd center = eval(*n.a[0], env);
+        const double radius = eval(*n.a[1], env).real();
+        if (!(radius > 0)) fail("the radius must be positive");
+        return center + std::polar(radius, t);
+    }
+    if (kind == 2) return eval(*n.a[0], env);
+    return cd(eval(*n.a[0], env).real(), eval(*n.a[1], env).real());
+}
+
+NodeP findPath(const NodeP& n) {
+    if (!n) return nullptr;
+    if (n->k == K::PathInt && n->num != 3) return n;
+    for (auto& c : n->a)
+        if (NodeP p = findPath(c)) return p;
+    return nullptr;
+}
+
 cd evalPathIntegral(const Node& n, Env& env) {
     const double pi = std::acos(-1.0);
     const int kind = static_cast<int>(n.num);
+    if (kind == 3) {
+        if (!env.complexMode) fail("use Complex mode for a residue");
+        const cd a = eval(*n.a[0], env);
+        Saved saved(env, {"t", "x", "y", "z"});
+        cd out;
+        const ComplexFn f = [&](cd z) {
+            env.set("z", z);
+            env.set("x", z.real());
+            env.set("y", z.imag());
+            return eval(*n.a[1], env);
+        };
+        if (!residueAt(f, a, out)) fail("no stable residue at this point (a branch cut, or singularities that are too close)");
+        return out;
+    }
     const size_t first = kind == 2 ? 1 : 2;  // the first integrand
     if (n.name == "dz" && !env.complexMode) fail("use Complex mode for an integral with dz");
     Saved saved(env, {"t", "x", "y", "z"});
-    cd center = 0;
-    double radius = 0;
-    if (kind == 0) {
-        center = eval(*n.a[0], env);
-        radius = eval(*n.a[1], env).real();
-        if (!(radius > 0)) fail("the radius must be positive");
-    }
-    auto path = [&](double t) {
-        env.set("t", t);
-        if (kind == 0) return center + std::polar(radius, t);
-        if (kind == 2) return eval(*n.a[0], env);
-        return cd(eval(*n.a[0], env).real(), eval(*n.a[1], env).real());
-    };
+    auto path = [&](double t) { return pathPoint(n, env, t); };
     const cd start = path(0);
     if (!(std::abs(path(2 * pi) - start) < 1e-7 * (1 + std::abs(start)))) fail("the path is not closed (t runs from 0 to 2 pi)");
     const int N = 4000;

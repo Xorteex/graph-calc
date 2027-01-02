@@ -412,7 +412,7 @@ struct Painter {
             int idx = std::min<int>(doc->c.idx, static_cast<int>(s.el.size()));
             float cx = ox + L.x[idx];
             caretX = cx;
-            dl->AddLine(ImVec2(cx, yb - L.asc - 1), ImVec2(cx, yb + L.desc + 1), IM_COL32(30, 30, 30, 255), 1.6f);
+            dl->AddLine(ImVec2(cx, yb - L.asc - 1), ImVec2(cx, yb + L.desc + 1), col, 1.6f);
         }
     }
 };

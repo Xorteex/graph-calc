@@ -258,6 +258,17 @@ std::vector<double> levelValues(double lo, double hi, int about);  // round numb
 cd evalRegionIntegral(const Node& n, Env& env);
 cd evalPathIntegral(const Node& n, Env& env);
 
+// ---- zeros, poles, residues (complexanalysis.cpp) ----
+using ComplexFn = std::function<cd(cd)>;
+struct Singularity { cd at; int order; };  // order > 0: zero, order < 0: pole
+// Zeros and poles in the rectangle. Seeds come from an nx by ny grid. `complete` is false after `seconds` or 100 points.
+std::vector<Singularity> findZerosPoles(const ComplexFn& f, double x0, double y0, double x1, double y1, int nx, int ny, double seconds, bool& complete);
+bool residueAt(const ComplexFn& f, cd a, cd& out);  // false if no radius gives a stable value
+// Turns of f(path(t)) around 0 for t from 0 to 2 pi. False if f is zero or undefined on the path.
+bool windingNumber(const ComplexFn& f, const std::function<cd(double)>& path, int& turns);
+NodeP findPath(const NodeP& n);                     // the first closed path integral in n; null if there is none
+cd pathPoint(const Node& n, Env& env, double t);    // the point of its path; sets t in env
+
 // ---- key points of a graph (flow.cpp) ----
 struct GraphPoint { double x, y; const char* kind; };  // "zero", "max", "min", "inflection"
 std::vector<GraphPoint> keyPoints(const std::function<double(double)>& f, const std::function<double(double)>& d1,

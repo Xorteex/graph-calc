@@ -18,14 +18,100 @@ Run these commands in the project folder:
     build\Release\graphcalc.exe
 
 ## Operation
-- The left panel has one line for each expression.
-- `Examples` loads prepared setups. `Insert` adds short pieces of math.
+The toolbar is at the top. The side panel has one card for each expression. The bottom bar has the zoom controls.
+
+| Toolbar item | Function |
+|---|---|
+| **Real**, **Complex** | select the mode |
+| **Graph settings** | grid, axes, polar grid, analysis switches, *Max terms*, reset view |
+| **App settings** | dark mode, side panel, LaTeX source, interface size, panel width, zoom smoothing |
+| **Keys** | list of key bindings |
+| **+ Line**, **+ Table** | add a line or a table of points |
+| **Insert**, **Examples** | open a menu with columns and a search box |
+
+- A switch turns a function on or off. A button does one action. A slider has a track and a round handle.
+- In a menu, type to search. Press Enter to take the first match. Press Esc to close the menu.
 - Each unknown letter (`a`, `b`, `r`) gets a slider. `a=2` defines a constant with a slider.
 - The box before a slider shows the value. Type an exact number and press Enter. The slider range grows if necessary.
 - Mouse: drag to move the view. Turn the wheel to zoom at the pointer.
-- Keys: WASD or arrows move the view. Q and E zoom. R resets the view. Tab hides the panel.
-- The bottom bar has zoom, smoothing and reset controls. It also shows the active precision.
-- *Copy view* copies a command line that restores the view.
+
+### Interface size
+- Hold Ctrl and turn the wheel. You can also hold Ctrl and drag up or down with the middle button.
+- The size is from 70% to 200%.
+- Drag the right edge of the side panel to change its width.
+- The program keeps these settings in the settings file.
+
+### Keys
+| Key | Function |
+|---|---|
+| Ctrl+I | **Insert** menu, while you type in a math box or a LaTeX box |
+| Ctrl+E | **Examples** menu |
+| Ctrl+D | dark mode |
+| Ctrl+B | show or hide the side panel. Tab also does this outside a text box. |
+| Ctrl+`=`, Ctrl+`-`, Ctrl+0 | larger, smaller, normal interface |
+| WASD or arrows, Q and E, R | move the view, zoom, reset |
+
+## Settings file
+The program saves your settings in a JSON file. It loads them at the next start.
+
+| System | File |
+|---|---|
+| Windows | `%APPDATA%\graphcalc\settings.json` |
+| Linux | `~/.config/graphcalc/settings.json` |
+
+- The file holds the theme, sizes, mode, window size, graph switches and *Max terms*.
+- It does not hold your expressions or the view.
+- The program saves a change when it next waits for input, and when you close it.
+- A command line option also changes the saved value. For example, `--dark` stays after the next start.
+- **App settings** shows the file path. **Default settings** sets all values again, but keeps the mode.
+- If a value is incorrect, the program uses the default for that value.
+- If the file is not correct JSON, the program uses all defaults and replaces the file.
+
+## Graph files
+A graph file is a JSON array with one object:
+
+    [
+    {
+      "mode": "real",
+      "graph_settings": {"grid": true, "max_terms": 2000, "view": {"x": 0, "y": 0, "span": 10}},
+      "parameters": {
+        "a": {"value": 1, "range": {"min": -10, "max": 10}, "mode": "loop", "time": 4}
+      },
+      "1": {"latex": "y=a\\sin x", "color": [0.18, 0.44, 0.72], "width": 2.5}
+    }
+    ]
+
+| Key | Contents |
+|---|---|
+| `mode` | `real` or `complex` |
+| `graph_settings` | grid, axes, polar grid, mouse trace, common region, corners, intersections, *Max terms*, view |
+| `parameters` | each slider: value, range, animation mode (`loop`, `pingpong`, `once`) and time |
+| `"1"`, `"2"`, ... | each line: LaTeX, color, width, visibility, styles, ranges, moving point and all switches |
+
+- The program writes all keys. The example shows only some of them.
+- In a file that you write by hand, you can omit all keys of a line except `latex`.
+- The program ignores unknown keys. An incorrect value gets the default.
+- An old file with only an array of LaTeX strings also loads.
+- The numbers of the lines set their order.
+
+| Action | Key | Result |
+|---|---|---|
+| **File > Save** | Ctrl+S | writes the current file. The first time, it asks for a name. |
+| **File > Save as...** | Ctrl+Shift+S | asks for a name. This file becomes the current file. |
+| **File > Export...** | | writes a copy. The current file does not change. |
+| **File > Import...** | Ctrl+O | replaces the lines with the lines of a file |
+
+- The first folder is `Documents/graphcalc`.
+- You can drop a file on the window. The **Import** window opens for it.
+- Select **Add to the current lines** to keep your lines.
+- The program asks before it replaces a file or unsaved lines.
+- The window title shows the current file. A `*` shows unsaved changes.
+- The file does not hold app settings such as the theme. It does not hold a running animation.
+- A view in the file replaces your view. A file changes the graph switches of your settings.
+- **Add to the current lines** keeps your mode, view and graph switches. Your sliders keep their values.
+- In a file that you write by hand, write each backslash twice.
+- A file can have a maximum of 500 lines.
+- The program does not ask when you close it or load an example. Save your work first.
 
 ## Movable points
 A point with a ring can move. Drag it with the mouse. The line, or the slider, changes.
@@ -366,6 +452,22 @@ In Complex mode, `z^5+az-1=0` marks the roots. A system can use `z` and `w`.
 With a slider, the small dots show the path of the roots (root locus). The path needs one unknown.
 For functions that are not polynomials, the program can miss solutions.
 
+## Zeros, poles and contours
+
+| Input or control | Result |
+|---|---|
+| **Zeros and poles** below the field line | a ring marks each zero, a cross marks each pole |
+| `\oint_{|z-a|=r} f \,dz` | the value, and the circle with arrows in the plot |
+| **Show contour** below the integral | shows or hides the curve |
+| `\operatorname{residue}(f,a)` | the residue of `f` at `a` |
+
+- A number at a mark shows the order. Point at a mark to see its position.
+- The card of a `dz` integral lists the poles inside, their residues and `2πi` times the sum.
+- It also shows the winding number of `f`. This is the number of zeros minus the number of poles inside.
+- The program searches the visible area. It searches again when the view stops.
+- The results are numerical. Very close points, or points near a branch cut, can be missing.
+- The search stops at 100 points or after a short time. Zoom in to find more.
+
 ## Polar coordinates
 
 | Input | Result |
@@ -432,11 +534,13 @@ Thus Mandelbrot, Julia, Burning Ship and Newton work. `sin`, `exp` and `\Gamma` 
 
 ## Command line
     graphcalc --example Mandelbrot
+    graphcalc --open graph.json
     graphcalc --mode real|complex
     graphcalc --expr "<latex>"          (you can use it more than once)
     graphcalc --re <x> --im <y> --span <height>
     graphcalc --tier f32|f64|dd
     graphcalc --polar-grid --common-region --corners
+    graphcalc --dark --ui-scale 1.5 --panel-width 520
 
 ## Source files
 | File | Contents |
@@ -451,5 +555,6 @@ Thus Mandelbrot, Julia, Burning Ship and Newton work. `sin`, `exp` and `\Gamma` 
 | `src/codegen.cpp` | GLSL generator |
 | `src/mathedit.cpp`, `src/mathview.cpp` | math editor: data and view |
 | `src/main.cpp` | Vulkan and ImGui application |
+| `src/widgets.cpp`, `src/uilogic.hpp`, `src/snippets.hpp` | theme and controls; search and size rules; Insert menu data |
 | `src/examples.hpp` | examples |
 | `tests/` | parser, editor and GPU tests |

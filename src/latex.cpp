@@ -726,6 +726,7 @@ public:
     NodeP tool(const std::string& c) {
         std::vector<NodeP> a = argList();
         auto need = [&](size_t n, const char* how) { if (a.size() != n) err(std::string("write ") + how); };
+        if (c == "residue") { need(2, "residue(f, a)"); return mk(K::PathInt, {a[1], a[0]}, "res", 3); }
         if (c == "taylor") { need(3, "taylor(f, a, n)"); return mk(K::Series, a, "taylor"); }
         if (c == "maclaurin") { need(2, "maclaurin(f, n)"); return mk(K::Series, {a[0], mk(K::Num), a[1]}, "taylor"); }
         if (c == "fourier") { need(3, "fourier(f, L, n)"); return mk(K::Series, a, "fourier"); }
@@ -847,7 +848,7 @@ public:
             if (c == "maximize" || c == "minimize") return mk(K::Goal, {term()}, c);
             if (c == "solve") return solveCommand();
             if (c == "taylor" || c == "maclaurin" || c == "fourier" || c == "dirderiv" || c == "gradient" || c == "levels" ||
-                c == "root" || c == "argmin" || c == "argmax") return tool(c);
+                c == "root" || c == "argmin" || c == "argmax" || c == "residue") return tool(c);
             if (c == "approx") {  // approx(x, y, n): |x - y| <= 0.5 10^-n, as 1 (true) or 0 (false)
                 std::vector<NodeP> a = argList();
                 if (a.size() != 3) err("write approx(x, y, decimal places)");

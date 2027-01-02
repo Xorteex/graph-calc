@@ -66,11 +66,11 @@ The three fonts have this priority:
 - Latin Modern Math is optional. The program finds a `.otf` or `.ttf` file in `fonts/` with "latin" and "math" in its name.
 - The application must work without this file. Its license is `fonts/GUST-FONT-LICENSE.txt`.
 - `opGlyph()` in `src/mathview.cpp` selects the glyph for each large operator. The first face that has the glyph wins.
-- `main.cpp initImGui` loads the large faces at approximately the size on the screen. Do not enlarge glyphs much.
+- `main.cpp loadFonts` loads the large faces at approximately the size on the screen. Do not enlarge glyphs much.
 - Small symbols use `Face::Math` through `charFace()`.
 
 To add a symbol:
-1. Add its code point to the glyph range in `initImGui` and in `tools/render_editor.cpp`.
+1. Add its code point to the glyph range in `loadFonts` and in `tools/render_editor.cpp`.
 2. Change `opGlyph` or `charFace`.
 3. Examine the result with your eyes. A successful compilation is not sufficient.
    Use `tools/render_editor.cpp` with and without the optional math font. The file header gives the build line.

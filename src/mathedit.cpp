@@ -33,7 +33,7 @@ const std::set<std::string>& opNames() {
                                               "taylor", "maclaurin", "fourier", "dirderiv", "gradient", "levels",
                                               "root", "argmin", "argmax", "erf", "erfc", "digamma", "Beta", "besselj", "bessely",
                                               "besseli", "polylog", "lambertw", "lambertwm", "elliptick", "elliptice", "ellipticf",
-                                              "ellipticeinc"};
+                                              "ellipticeinc", "residue"};
     return s;
 }
 bool italicGreek(const std::string& n) { return n != "pi" && n != "tau" && !n.empty() && std::islower(static_cast<unsigned char>(n[0])); }
@@ -565,7 +565,7 @@ bool Doc::expandWord() {
                                             "median", "dispersion", "stdev", "range", "approx", "for", "sort", "solve", "maximize", "minimize",
                                               "taylor", "maclaurin", "fourier", "dirderiv", "gradient", "levels", "root",
                                               "erf", "erfc", "digamma", "Beta", "besselj", "bessely", "besseli", "polylog", "lambertw",
-                                              "lambertwm", "elliptick", "elliptice", "ellipticf", "ellipticeinc"};
+                                              "lambertwm", "elliptick", "elliptice", "ellipticf", "ellipticeinc", "residue"};
     if (ops.count(key)) { replace(mkName(key, "\\operatorname{" + key + "}")); return true; }
     if (key == "sum" || key == "prod") {
         Elem e = mkBigOp(key);
